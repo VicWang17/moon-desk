@@ -37,7 +37,7 @@ bash install.sh
 
 ### 换配色、字体和背景不透明度
 
-输入 `/theme`、`/font` 或 `/opacity`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，字体沿用 Kitty 的字族。Moon 专用窗口的常规字号为 15 pt，像素和混合字体保持 12 pt。
+输入 `/theme`、`/font` 或 `/opacity`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，字体沿用 Kitty 的字族。Moon 专用窗口的常规字号为 17 pt，像素和混合字体保持 12 pt。
 
 | 想要的效果 | 输入 |
 | --- | --- |
@@ -156,7 +156,7 @@ Type `/` in an empty main or side prompt to see commands for that chat. Keep typ
 
 ### Choose a theme, font or background opacity
 
-Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`. Dedicated Moon windows use your Kitty font family at 15 pt by default. Pixel and mixed fonts stay at 12 pt.
+Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`. Dedicated Moon windows use your Kitty font family at 17 pt by default. Pixel and mixed fonts stay at 12 pt.
 
 | Look | Commands |
 | --- | --- |

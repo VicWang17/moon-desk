@@ -60,13 +60,13 @@ function M.load()
   return {theme=theme and theme.id or fallback.theme,font=font and font.id or fallback.font,opacity=opacity}
 end
 
-local function render(choice)
+local function render(choice,regularSize)
   local t,font=palette.get(choice.theme),find('font',choice.font)
   local lines={'# Moon theme '..t.id,'# Moon font '..font.id,
     ('background_opacity %d.%02d'):format(math.floor(choice.opacity/100),choice.opacity%100),
     'background '..t.bg,'foreground '..t.fg,
     'cursor '..t.accent,'cursor_text_color '..t.bg,'selection_background '..t.selection,
-    'selection_foreground '..t.fg,'font_size '..(font.pixel and '12.0' or '15.0')}
+    'selection_foreground '..t.fg,'font_size '..(font.pixel and '12.0' or regularSize or '17.0')}
   if font.base then
     vim.list_extend(lines,{'font_family '..font.base,'bold_font auto','italic_font auto','bold_italic_font auto'})
     -- CoreText reports the double-width CJK family as proportional. Match it
@@ -108,9 +108,10 @@ end
 local function upgradeSize(choice)
   local st=uv.fs_lstat(path)
   if not st or st.type~='file' or st.size>4096 or st.uid~=uv.getuid() then return end
-  local before,n=render(choice):gsub('font_size 15%.0\n','font_size 13.5\n')
-  if n==0 then return end
   local data=table.concat(fn.readfile(path,'b'),'\n')
+  local oldSize=data:match('\nfont_size ([%d.]+)\n')
+  if oldSize~='13.5' and oldSize~='15.0' then return end
+  local before=render(choice,oldSize)
   if data==before or data==before:gsub('background_opacity 1%.00\n','') then save(choice) end
 end
 function M.setup()
