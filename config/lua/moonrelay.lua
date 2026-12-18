@@ -128,7 +128,15 @@ local function retained(messages)
     end
   end
   local keep={}
+  if important[1] then keep[important[1]]=true end
   for i=math.max(1,#important-11),#important do keep[important[i]]=true end
+  -- A short choice can depend on an earlier options list, including after a
+  -- restart when the visible tail no longer contains the preceding answer.
+  for i,m in ipairs(messages) do
+    if keep[i] and #m.text<=300 and messages[i-1] and messages[i-1].kind=='answer' then
+      keep[i-1]=true
+    end
+  end
   for i,m in ipairs(messages) do
     if i==first or keep[i] or i>#messages-180 then
       out[#out+1]={kind=m.kind,engine=m.engine,seq=m.seq,text=handoff.redact(m.text)}
@@ -286,7 +294,7 @@ function R.confirm()
     or not perm.guard(H,x.c) then return vim.notify('对话或权限已变化，未转发。') end
   H.start(x.c,x.input,{},x)
 end
-local function preview(x,prompt,meta)
+local function preview(x,prompt,meta,compose)
   local H=x.H
   x.original=prompt
   local b=a.nvim_create_buf(false,true);x.buf=b
@@ -296,10 +304,8 @@ local function preview(x,prompt,meta)
   a.nvim_buf_set_lines(b,0,-1,false,vim.split(prompt,'\n',{plain=true}))
   local w=math.max(20,math.min(vim.o.columns-6,98))
   local h=math.max(5,math.min(vim.o.lines-7,28))
-  local counts=('  %s · %d 条消息 · %d 次提交'):format(x.ticket and '续接' or '新会话',meta.messages or 0,meta.commits or 0)
-  local warnings=(meta.truncated and ' · 已截短' or '')..(meta.redacted and ' · 已遮盖敏感值' or '')
   local title=' '..H.name(x.source)..'  →  '..H.name(x.target)..'   /   '..perm.label(x.c.session)..' '
-  local footer=' i 编辑    Esc 取消    回车发送给 '..H.name(x.target)..(x.ticket and '    N 另开会话' or '')..' '
+  local footer=' W 切换篇幅   i 编辑   Esc 取消   回车发送给 '..H.name(x.target)..(x.ticket and '    N 另开会话' or '')..' '
   vim.cmd.stopinsert()
   local win=a.nvim_open_win(b,true,{relative='editor',style='minimal',width=w,height=h,row=math.max(1,math.floor((vim.o.lines-h-4)/2)),
     col=math.max(0,math.floor((vim.o.columns-w-2)/2)),border='rounded',title={{H.trim(title,w-4),perm.color(x.c.session)}},
@@ -308,7 +314,9 @@ local function preview(x,prompt,meta)
   local wo=vim.wo[win]
   wo.wrap=true;wo.linebreak=true;wo.scrolloff=2;wo.cursorline=false
   wo.winhighlight='Normal:MoonInput,NormalFloat:MoonInput,FloatBorder:MoonAuthor'
-  wo.winbar='%#MoonDimBar#'..H.trim(counts..warnings,math.max(0,w-29))..'%=%@v:lua.MoonRelayCancel@ 取消  %T%#MoonGoldBar#%@v:lua.MoonRelaySend@ 发送给 '..H.name(x.target)..'  %T'
+  require('moonpreview').attach(H,win,b,w,prompt,meta,compose,x.ticket and ' · 续接' or ' · 新会话',
+    '%=%@v:lua.MoonRelayCancel@ 取消  %T%#MoonGoldBar#%@v:lua.MoonRelaySend@ 发送给 '..H.name(x.target)..'  %T',
+    function(body) x.original=body end)
   local function map(k,cb) vim.keymap.set('n',k,cb,{buffer=b,nowait=true,silent=true}) end
   if x.ticket then
     map('N',function()
@@ -352,19 +360,18 @@ function R.request(H,c,cmd,question)
   local delta
   if not fresh then x.ticket,delta=continuity.delta(s,target,x.messages) end
   c.building=true
-  local function show(prompt,meta)
+  local function show(prompt,meta,compose)
     c.building=nil
     if not prompt then return vim.notify('无法生成转发预览，未发送。') end
     if not H.current(c) or not valid(c.prompt) or x.tick~=a.nvim_buf_get_changedtick(c.input) or s.engine~=x.source
       or s.permission~=x.permission or H.busy(s) or H.pending(s) or vim.bo.filetype=='moonpicker' then
       return vim.notify('对话已变化，原草稿保留，请重新预览。')
     end
-    if x.question~=question then meta.redacted=true end
-    preview(x,prompt,meta)
+    preview(x,prompt,meta,compose)
   end
   local function build(account)
     x.account=account
-    handoff.build({source=x.source,target=target,root=x.root,question=x.question,
+    handoff.build({source=x.source,target=target,root=x.root,question=x.question,redacted=x.question~=question,
       messages=delta or x.messages,delta=delta~=nil,tools=c.messages,goal=c.goal},show)
   end
   if s.engine=='codex' and c.id then continuity.codex_account(s,build) else build() end

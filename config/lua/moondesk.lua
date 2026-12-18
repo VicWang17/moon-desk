@@ -239,7 +239,8 @@ function D.panel(kind,path)
       a.nvim_win_set_buf(D.right,b);a.nvim_set_current_win(D.right);vim.cmd.stopinsert();D.refresh();return
     end
   end
-  vim.cmd.stopinsert()
+  -- A pending stopinsert would cancel the new prompt's startinsert on /side.
+  if kind and kind~='side' then vim.cmd.stopinsert() end
   if s.panel=='side' and kind=='side' and ok(s.side.win) then return D.focus(s.side) end
   hide(s)
   s.panel=kind
@@ -318,14 +319,15 @@ function D.project(input)
   else vim.ui.input({prompt='项目目录 › ',completion='dir'},start) end
 end
 local commands={
-  {'permissions','切换并记住项目权限','F10'},
+  {'model','选择模型与推理强度','F5'},
   {'gemini','接力给 Gemini，先预览'},{'codex','接力给 Codex，先预览'},
-  {'model','选择模型与推理强度','F5'},{'usage','剩余额度、重置时间','F8'},{'side','打开侧聊或直接提问','⌘ K'},
-  {'review','Codex 审查 · 加 gemini 开只读侧栏'},{'queue','管理排队消息或追加一句话'},
+  {'side','打开侧聊或直接提问','⌘ K'},{'review','Codex 审查 · 加 gemini 开只读侧栏'},
+  {'context','上下文占用、缓存与自动压缩'},{'usage','剩余额度、重置时间','F8'},
+  {'permissions','切换并记住项目权限','F10'},{'queue','管理排队消息或追加一句话'},
   {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
   {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
   {'skills','插入技能 · $ + Tab'},{'agents','查看 Codex 子代理'},{'mcp','查看 MCP 工具'},
-  {'context','上下文占用、缓存与自动压缩'},{'compact','提前压缩 Codex 上下文'},{'terminal','切换项目终端'},
+  {'compact','提前压缩 Codex 上下文'},{'terminal','切换项目终端'},
   {'new','新建会话','⌘ N'},{'switch','切换会话','⌘ J'},{'search','搜索标题、项目、分支或已载入对话'},
   {'sessions','打开左侧会话列表'},
   {'project','打开其他项目'},{'history','恢复当前项目的历史会话'},
@@ -353,7 +355,7 @@ function D.help()
     {'打开左侧会话列表','/sessions'},
     {'新会话 / 切换会话','⌘ N / ⌘ J'},{'聚焦提问 / 切换左栏','⌘ E / ⌘ B'},{'打开代码 / 查找文件','⌘ G / ⌘ P'},
     {'划选代码或回答，再点浮条','空格 A 或 B'},{'侧聊 · /side 问题','⌘ K'},
-    {'文件补全 / 查看命令','@ 或 / 再按 Tab'},{'粘贴图片与文字','⌘ V'},{'发送 / 换行','↵ / ⇧ ↵'},
+    {'文件补全 / 命令提示','@ 后按 Tab · / 自动提示'},{'粘贴图片与文字','⌘ V'},{'发送 / 换行','↵ / ⇧ ↵'},
     {'项目权限 / 处理审批','F10 / F9'},{'选择模型 / 账户额度','F5 / F8'},{'会话菜单','右键会话'},
     {'归档 / 删除本地会话','/archive /delete'},
     {'保存文件 / 停止任务','⌘ S / ⌃ C'},{'正在运行的任务需要保留窗口','后台可切换会话'},
@@ -473,16 +475,31 @@ function D.command(c,cmd,args)
   elseif cmd=='worktree' then return H.worktree(s)
   elseif cmd=='help' then return D.help() end
 end
+local mainOnly={side=true,queue=true,steer=true,gemini=true,codex=true,delete=true}
+function D.matches(c,prefix)
+  local items={}
+  local engine=c.session.engine
+  for _,it in ipairs(commands) do
+    local name,desc=it[1],it[2]
+    local available=not (c.is_side and mainOnly[name])
+      and not (codexCommands[name] and (c.is_side or engine~='codex'))
+      and not (name=='steer' and engine~='codex')
+      and not (name=='gemini' and engine=='agy' or name=='codex' and engine=='codex')
+    if available and vim.startswith(name,prefix) then
+      if name=='new' and c.is_side then desc='从最新进度重新侧聊' end
+      table.insert(items,name==prefix and 1 or #items+1,
+        {label='/'..name..'    '..desc,desc=desc,note=it[3],cmd=name})
+    end
+  end
+  return items
+end
 function D.completion(c)
   local text=buftext(c.input)
   local skill=text:match('^%$([^%s]*)$')
   if skill then return require('mooncodex').skills(H,c,skill) end
   local prefix=text:match('^/([%w_]*)$')
   if not prefix then return end
-  local items={}
-  for _,it in ipairs(commands) do
-    if vim.startswith(it[1],prefix) then items[#items+1]={label='/'..it[1]..'    '..it[2],note=it[3],cmd=it[1]} end
-  end
+  local items=D.matches(c,prefix)
   if #items==0 then return vim.notify('没有这个命令。') end
   local function use(x)
     if H.current(c) then D.put(c,'/'..x.cmd..' ') end

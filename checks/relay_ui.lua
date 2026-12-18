@@ -82,10 +82,32 @@ if vim.env.RELAY_PHASE=='send' then
   local cmd='/codex 请勿发送'
   submit(cmd);vim.wait(110)
   assert(#prompts()==1 and H.active.main.id==original and draft()==cmd and vim.bo.filetype~='moonpreview','same engine must retain draft')
+  -- Exercise both budgets on a disposable long thread, leaving the real transcript intact.
+  local c=H.active.main
+  local saved=c.messages
+  c.messages=vim.list_slice(saved)
+  for i=1,72 do
+    table.insert(c.messages,{kind='user',text='进度查询 '..i})
+    table.insert(c.messages,{kind='answer',text=('Step %d '):format(i)..string.rep('example '..i..' ',24)})
+  end
+  table.insert(c.messages,{kind='user',text='更正：只改 front.lua，保留离线预览。'})
   submit('/gemini 帮我review API_KEY=remove-me')
   wait('redacted preview',function() return vim.bo.filetype=='moonpreview' end)
   assert(buffer(0):find('[REDACTED]',1,true) and not buffer(0):find('remove-me',1,true))
+  local b,compact=a.nvim_get_current_buf(),buffer(0)
+  assert(vim.wo.winbar:find('精简',1,true) and compact:find('原始问题-Q1',1,true) and compact:find('front.lua',1,true))
+  c.messages[#c.messages].text='AFTER_SNAPSHOT'
+  c.messages=saved
+  a.nvim_feedkeys('W','xt',false)
+  wait('expanded relay',function() return vim.wo.winbar:find('展开',1,true) and #buffer(0)>#compact end)
+  assert(a.nvim_get_current_buf()==b and #prompts()==1 and buffer(0):find('front.lua',1,true))
+  assert(not buffer(0):find('AFTER_SNAPSHOT',1,true) and not buffer(0):find('remove-me',1,true))
+  a.nvim_feedkeys('W','xt',false)
+  wait('compact relay',function() return vim.wo.winbar:find('精简',1,true) and buffer(0)==compact end)
   a.nvim_buf_set_lines(0,1,1,false,{'Authorization: Bearer edit-only'})
+  local edited=buffer(0)
+  a.nvim_feedkeys('W','xt',false)
+  assert(a.nvim_get_current_buf()==b and buffer(0)==edited and vim.wo.winbar:find('精简',1,true) and #prompts()==1)
   require('moonrelay').confirm()
   assert(vim.bo.filetype=='moonpreview' and not buffer(0):find('edit-only',1,true) and #prompts()==1)
   require('moonrelay').cancel()

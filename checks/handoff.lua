@@ -1,5 +1,6 @@
 -- nvim --clean -i NONE --headless -l checks/handoff.lua
 local fn=vim.fn
+vim.opt.rtp:prepend(fn.fnamemodify(debug.getinfo(1,"S").source:sub(2),":p:h:h").."/config")
 local M=dofile(fn.fnamemodify(debug.getinfo(1,'S').source:sub(2),':p:h:h')..'/config/lua/moonhandoff.lua')
 local tmp=fn.tempname()
 local repo=tmp..'/demo project'
@@ -112,8 +113,19 @@ local function run()
   local after=vim.uv.fs_stat(repo..'/.git/index')
   assert(index.ino==after.ino and vim.deep_equal(index.mtime,after.mtime),'index was modified')
   for i=1,35 do fn.writefile({},repo..'/other'..i) end
-  p,m=build(repo,{})
-  assert(m.truncated and contains(p,'GIT changes …'))
+  fn.writefile({'do-not-send-file-contents'},repo..'/z-last.lua')
+  p,m=build(repo,{},'核对 z-last.lua')
+  assert(m.truncated and contains(p,'GIT changes …') and contains(p,'GIT ?? "z-last.lua"'))
+  assert(not contains(p,'do-not-send-file-contents'))
+  local done
+  M.build({source='agy',target='codex',root=repo,delta=true,question='核对 z-last.lua'},function(text,stats,switch)
+    local wide,more=switch(true)
+    assert(stats.commits==2 and more.commits==5 and #text<#wide)
+    assert(contains(text,'GIT ?? "z-last.lua"') and not contains(text,'do-not-send-file-contents'))
+    assert(not contains(wide,'do-not-send-file-contents'))
+    done=true
+  end)
+  assert(vim.wait(6000,function() return done end,10))
   local long={}
   for i=1,7 do long[i]={kind='answer',text='编号'..i..string.rep('中文🌛\n',1300)..'尾部'..i} end
   p,m=build(repo,long)

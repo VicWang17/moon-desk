@@ -31,6 +31,8 @@ bash install.sh
 
 这会打开一个只有几行 Lua 的小项目 Moonbar。它不会改你 Mac 的顶栏。默认是 Codex，只有 Gemini 的话，先输入 `/new gemini`。演示项目也会查询账号额度，发消息会用到真实额度。
 
+在主对话或侧聊的空输入框里打 `/`，上方会列出当前可用的命令和中文说明。接着打 `mo` 就能找到 `/model`。按 `↑` `↓` 选择，`Tab` 填入，`Esc` 收起提示并保留草稿。命令没打完时回车补全，打完整后回车执行。
+
 ### 聊很长也能接着做吗？
 
 Codex 会按模型配置[自动压缩上下文](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)。Moon 会显示压缩进度，平时不用手动操作。想提前整理时，点输入框上方的「上下文」选「提前压缩当前上下文」，或在空闲的 Codex 主对话里输入 `/compact`。压缩可能省略旧细节，仍能在聊天里翻到的内容，模型未必能逐字看到。
@@ -57,7 +59,11 @@ Codex 会按模型配置[自动压缩上下文](https://learn.chatgpt.com/docs/c
 /codex 按刚才的建议补上边界测试，跑一下。
 ```
 
-每次接力都会弹出预览。按 `i` 可以删改内容，改完按 `Esc` 回到普通模式，按回车确认发送，或按 `q` 取消。切回原来的模型时，Moon 会尽量续上它上次的会话，只补发新增对话。看预览上方的「续接」或「新会话」就能分辨。在续接预览按 `N`，或者输入 `/codex --new 问题`、`/gemini --new 问题`，可以重新开始。
+接力和 Gemini 审查默认用**精简预览**。Moon 在本机挑出原始要求、后续更正、方案选择、相关报错和最近问答，去掉重复内容。当前问题不做长度裁剪。审查大改动时，写明 `src/badge.lua:34` 这样的文件名和行号，Moon 会优先选取对应片段。整个筛选过程不调用模型。
+
+预览上方会显示保留的消息数和大小。**编辑前按 `W` 可以在精简和展开之间切换**。展开版也有大小限制。看到「节选」时，建议核对关键条件，必要时在 `/diff` 中选中代码再按 `g`。可以查看[离线对比和筛选规则](docs/handoff.md)。
+
+按 `i` 可以删改内容，改完按 `Esc` 回到普通模式，按回车确认发送，或按 `q` 取消。切回原来的模型时，Moon 会尽量续上它上次的会话，只补发新增对话。看预览上方的「续接」或「新会话」就能分辨。在续接预览按 `N`，或者输入 `/codex --new 问题`、`/gemini --new 问题`，可以重新开始。
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
@@ -120,6 +126,8 @@ bash install.sh
 
 This opens Moonbar, a tiny Lua project you can edit without touching your Mac’s menu bar. Moon Desk starts with Codex. If you only have Gemini, type `/new gemini` first. The demo checks your account limits and uses your actual quota when you send a message.
 
+Type `/` in an empty main or side prompt to see commands for that chat. Keep typing to filter, for example `/mo` for `/model`. Use the arrow keys to select, `Tab` to fill in and `Esc` to dismiss without losing your draft. Enter completes a partial name and runs a fully typed command.
+
 ### Keep going in long chats
 
 Codex [compacts context automatically](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit) according to the model configuration. Moon shows progress as it happens. To compact early, click **上下文** above the prompt and select **提前压缩当前上下文**, or use `/compact` in an idle Codex main chat. Earlier details can fall out of the model’s working context even while they remain visible in the chat.
@@ -144,7 +152,11 @@ Show unread counts above 99 as 99+. Keep the original count intact.
 /codex Add the boundary tests Gemini suggested and run them.
 ```
 
-You’ll see a preview before each handoff. Press `i` to edit it and `Esc` to leave insert mode. Press `Enter` to send or `q` to cancel. When you switch back, Moon tries to resume the original thread and pass along only the new conversation. The preview says **续接** for a returning thread or **新会话** for a fresh one. Press `N` in a resume preview or use `/codex --new …` or `/gemini --new …` for a fresh start.
+Handoffs and Gemini reviews start with a **compact preview**. Moon picks out the original request, corrections, decisions, relevant errors and recent exchanges locally. It removes duplicates and leaves the current question uncut. Mention a filename and line such as `src/badge.lua:34` to prioritize that section of a large diff. Selection requires no model call.
+
+The preview shows the message count and size. **Press `W` before editing** to switch between compact and expanded previews. Both have limits. If you see **节选** (excerpt), check the important details or select the exact code in `/diff` and press `g`. See the [offline comparison and selection rules](docs/handoff.md#english).
+
+Press `i` to edit it and `Esc` to leave insert mode. Press `Enter` to send or `q` to cancel. When you switch back, Moon tries to resume the original thread and pass along only the new conversation. The preview says **续接** for a returning thread or **新会话** for a fresh one. Press `N` in a resume preview or use `/codex --new …` or `/gemini --new …` for a fresh start.
 
 | Task | How |
 | --- | --- |
