@@ -65,6 +65,14 @@ function P.open(o)
   end
   for _,key in ipairs({'<Esc>','<C-c>','q'}) do map(key,function() close(true) end) end
   for _,key in ipairs({'<CR>','l','<Right>'}) do map(key,function() accept() end) end
+  if o.delete then
+    local function request_delete()
+      local chosen=items[a.nvim_win_get_cursor(win)[1]]
+      if closed or not chosen or chosen.disabled then return end
+      close(false);o.delete(chosen)
+    end
+    map('D',request_delete);map('<Del>',request_delete)
+  end
   if o.back then
     for _,key in ipairs({'<BS>','h','<Left>'}) do map(key,function() close(false);o.back() end) end
   end

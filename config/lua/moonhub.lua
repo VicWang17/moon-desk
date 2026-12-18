@@ -45,12 +45,18 @@ local function encode(s,id)
   local row={key=s.key,link=s.link,root=s.root,engine=s.engine,time=s.time,title=s.title,named=s.named,id=id,pinned=s.pinned,archived=s.archived}
   return vim.json.encode(row)
 end
+local function still_present(s)
+  -- Never recreate an index that was removed in a different Moon window.
+  return not s.deleted and (not s.saved or vim.uv.fs_lstat(store..'/'..s.key..'.json')~=nil)
+end
 function H.save(s)
+  if s.deleted then return end
   local id=s.main.id or s.main.resume_id
   if not id then return end
   local data=encode(s,id)
   local path=store..'/'..s.key..'.json'
   if data~=s.saved then
+    if not still_present(s) then return end
     local tmp=path..'.'..vim.fn.getpid()
     if vim.fn.writefile({data},tmp)==0 and vim.uv.fs_rename(tmp,path) then s.saved=data;relay.committed(s) end
   end
@@ -107,6 +113,7 @@ function H.review(s)
 end
 function H.changed(c)
   local s=c.session
+  if s.deleted then return end
   relay.changed(H,c)
   if not c.is_side and c.id and c.id~=c.resume_id then c.resume_id=c.id;H.save(s) end
   if c.was_busy and not c.busy then
@@ -126,7 +133,7 @@ function H.changed(c)
   H.ui.refresh()
 end
 function H.enter(s)
-  if not s or s.archived or not vim.uv.fs_stat(s.root) then return vim.notify('项目目录不可用') end
+  if not s or s.deleted or s.archived or not vim.uv.fs_stat(s.root) then return vim.notify('项目目录不可用') end
   permissions.sync(H,s)
   relay.restore(s)
   if H.active==s then
@@ -193,7 +200,9 @@ function H.search(text,archive)
       end
     end
     if #choices==0 then return vim.notify(archive and '还没有归档会话' or '未找到会话') end
-    picker.open({title=archive and '选择要恢复的会话' or '切换会话',items=choices,width=66,select=function(x)
+    picker.open({title=archive and '已归档会话' or '切换会话',items=choices,width=66,
+      footer=archive and '↵ 恢复    D 删除    Esc 取消' or '↵ 切换    D 删除    Esc 取消',
+      delete=function(x) H.delete(x.s) end,select=function(x)
       if archive then x.s.archived=false;H.save(x.s) end
       H.enter(x.s)
     end})
@@ -215,6 +224,79 @@ function H.archive(s)
   if s==H.active then H.enter(H.sorted()[1] or create(s.root,s.engine)) end
   H.ui.refresh()
 end
+local function can_delete(s)
+  if s.deleted or not vim.tbl_contains(H.all,s) then return false end
+  if H.busy(s) or H.pending(s) or s.reviewing or s.main.loading or s.side.loading
+    or s.main.building or s.previous or s.old_link or relay.previewing(s) then
+    vim.notify('会话仍在处理任务、审批或接力，请结束后再删除。')
+    return false
+  end
+  return true
+end
+local function delete_files(s)
+  if not tostring(s.key):match('^[%d%-]+$') then return nil,'会话编号无效。' end
+  local uv=vim.uv
+  local path=store..'/'..s.key..'.json'
+  local st,_,code=uv.fs_lstat(path)
+  if not st then
+    if code~='ENOENT' then return nil,'无法检查本地会话。' end
+    -- New drafts have no index. Another window may also have removed the row.
+    if not relay.forget(s) then return nil,'无法清理本地接力记录。' end
+    return true
+  end
+  local parent=uv.fs_lstat(store)
+  if not parent or parent.type~='directory' or st.type~='file' or st.uid~=uv.getuid() then
+    return nil,'本地会话文件异常。'
+  end
+  local ok,same=pcall(function()
+    local disk=vim.json.decode(table.concat(vim.fn.readfile(path),''))
+    return vim.deep_equal(disk,vim.json.decode(s.saved))
+  end)
+  if not ok or not same then return nil,'会话记录已变化，请重新打开 Moon Desk 后再试。' end
+  -- Set the index aside until the relay is removed. Restore it on failure.
+  local pending=path..'.deleting.'..vim.fn.getpid()
+  if not uv.fs_rename(path,pending) then return nil,'无法移除本地会话索引。' end
+  if not relay.forget(s) then
+    if not uv.fs_rename(pending,path) then return nil,'索引恢复失败，请检查 '..pending end
+    return nil,'无法清理接力记录，已保留会话。'
+  end
+  if not uv.fs_unlink(pending) then
+    vim.notify('会话已移除，仍需清理临时索引 '..pending,vim.log.levels.WARN)
+  end
+  return true
+end
+function H.delete(s)
+  if not can_delete(s) then return end
+  local function refocus()
+    local buf=a.nvim_get_current_buf()
+    for _,c in ipairs({H.active.main,H.active.side}) do
+      if buf==c.input then H.ui.focus(c);return end
+    end
+  end
+  picker.open({title='从 Moon 删除「'..s.title..'」？',width=66,
+    footer='仅删除本地记录和草稿，保留原始会话和项目文件',
+    items={{label='取消',note='Esc'},{label='确认删除会话',note='无法撤销',group='MoonWarn',confirm=true}},
+    cancel=refocus,select=function(choice)
+      if not choice.confirm then return refocus() end
+      if not can_delete(s) then return end
+      local next_chat
+      if s==H.active then
+        for _,v in ipairs(H.sorted()) do
+          if v~=s and v.root==s.root then next_chat=v;break end
+        end
+        if vim.fn.isdirectory(s.root)~=1 then
+          return vim.notify('请先切换到可用的项目，再删除这段会话。')
+        end
+      end
+      local ok,err=delete_files(s)
+      if not ok then return vim.notify(err,vim.log.levels.WARN) end
+      s.deleted=true
+      for i,v in ipairs(H.all) do if v==s then table.remove(H.all,i);break end end
+      if s==H.active then H.enter(next_chat or create(s.root,s.engine)) else refocus() end
+      relay.discard(H,s)
+      H.ui.refresh()
+    end})
+end
 function H.options(s)
   picker.open({title=s.title,items={
     {label='项目权限',action=function() if H.active~=s then H.enter(s) end;permissions.menu(H,s.main) end},
@@ -224,7 +306,8 @@ function H.options(s)
     {label='恢复归档',action=function() H.search('',true) end},
     {label='加载此项目的 Codex 历史',action=function() H.history('codex') end},
     {label='加载此项目的 Gemini 历史',action=function() H.history('agy') end},
-    {label='新建 Git 工作树',action=function() H.worktree(s) end}
+    {label='新建 Git 工作树',action=function() H.worktree(s) end},
+    {label='删除会话',note='仅限 Moon 本地',group='MoonWarn',action=H.delete}
   },select=function(t) t.action(s) end})
 end
 function H.worktree(s)
@@ -262,6 +345,10 @@ end
 function H.start(c,q,images,handoff)
   local s=c.session
   local function send()
+    if not still_present(s) then
+      c.send_after=nil
+      return vim.notify('本地会话已移除或无法读取，请新建会话。已保留草稿。')
+    end
     if not permissions.guard(H,c) then c.send_after=nil;return end
     if handoff then return relay.dispatch(H,create,c,handoff) end
     if c.send_after then c.send_after() end

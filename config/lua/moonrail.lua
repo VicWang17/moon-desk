@@ -73,12 +73,10 @@ function R.show()
   local function key(k,fn) vim.keymap.set({'n','i'},k,fn,{buffer=b,silent=true}) end
   key('<CR>',function() activate(vim.fn.line('.')) end)
   key('m',function() activate(vim.fn.line('.'),true) end)
-  for _,mouse in ipairs({'<LeftRelease>','<RightMouse>'}) do
-    key(mouse,function()
-      local p=vim.fn.getmousepos()
-      if p.winid==R.win and p.line>0 then activate(p.line,mouse=='<RightMouse>') end
-    end)
-  end
+  key('<LeftRelease>',function()
+    local p=vim.fn.getmousepos()
+    if p.winid==R.win and p.line>0 then activate(p.line,false) end
+  end)
   R.render()
 end
 function R.resize()

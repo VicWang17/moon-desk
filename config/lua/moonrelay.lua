@@ -13,6 +13,22 @@ end
 local function remove(path)
   if path and #path==64 and path:match('^%x+$') then uv.fs_unlink(dir..'/'..path..'.json') end
 end
+function R.previewing(s)
+  return current and current.c.session==s
+end
+-- A stale or damaged index must never delete a different chat's relay.
+function R.forget(s)
+  if not s.link then return true end
+  if type(s.link)~='string' or #s.link~=64 or not s.link:match('^%x+$') then return false end
+  local path=dir..'/'..s.link..'.json'
+  local st,_,code=uv.fs_lstat(path)
+  if not st then return code=='ENOENT' end
+  local parent=uv.fs_lstat(dir)
+  if not parent or parent.type~='directory' or st.type~='file' or st.uid~=uv.getuid() then return false end
+  local ok,x=pcall(function() return vim.json.decode(table.concat(fn.readfile(path,'b'),'\n')) end)
+  if not ok or type(x)~='table' or x.key~=s.key then return false end
+  return uv.fs_unlink(path)
+end
 local function write(s,input)
   local data=vim.json.encode({key=s.key,root=s.root,engine=s.engine,history=s.earlier,
     display=s.main.display_inputs,version=1})
@@ -69,8 +85,9 @@ local function snapshot(c)
   end
   return r
 end
-local function discard(H,s)
+function R.discard(H,s)
   for _,c in ipairs({s.main,s.side}) do
+    require('moonextras').clear(c)
     if c.id then H.backend(c).reset(c) end
     for _,b in ipairs({c.buf,c.input}) do
       if b and a.nvim_buf_is_valid(b) and #fn.win_findbuf(b)==0 then pcall(a.nvim_buf_delete,b,{force=true}) end
@@ -85,7 +102,7 @@ function R.changed(H,c)
   if c.id then
     s.previous=nil
     H.save(s)
-    vim.schedule(function() discard(H,prev) end)
+    vim.schedule(function() R.discard(H,prev) end)
     return
   end
   if c.busy or not c.last_error or s.returning then return end
@@ -95,7 +112,7 @@ function R.changed(H,c)
     s.previous=nil
     for i,v in ipairs(H.all) do if v==s then H.all[i]=prev;break end end
     if H.active==s then H.enter(prev) else prev.unread=true end
-    remove(s.link);discard(H,s)
+    remove(s.link);R.discard(H,s)
     H.ui.log(prev.main,'error','转发未完成，已保留原对话与草稿。\n'..tostring(c.last_error))
   end)
 end
@@ -110,6 +127,7 @@ function R.dispatch(H,create,c,x)
     return vim.notify('对话或权限已变化，请重新预览后发送。')
   end
   local s=create(prev.root,x.target,{key=prev.key,title=prev.title,pinned=prev.pinned,named=prev.named})
+  s.saved=prev.saved
   s.buffer_key=s.key..'/'..tostring(uv.hrtime())
   s.earlier=x.messages
   s.earlier[#s.earlier+1]={kind='relay',engine=x.target,text=H.name(prev.engine)..'  →  '..H.name(x.target)}

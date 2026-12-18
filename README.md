@@ -47,10 +47,13 @@ bash install.sh
 | --- | --- |
 | 打开自己的项目 | 在项目目录运行 `~/.local/bin/moon .`，或用 `--choose` 选文件夹 |
 | 同时跑几个任务 | `⌘ N` 新建，`⌘ J` 切换。任务运行时请保留窗口 |
+| 删除会话 | 右键会话选「删除会话」，或在主对话输入 `/delete`。在「已归档」列表中选中会话后按 `Shift + D` 也可以 |
 | 顺便问一句 | `/side 这里为什么不用 >= 99？`，按 `⌘ K` 收起或展开只读侧聊 |
 | 看代码和改动 | `⌘ G` 展开代码，`⌘ P` 找文件，`/diff` 看本轮改动 |
 | 切模型、看剩余额度 | `/model` 和 `/usage`，能看到哪些数据取决于客户端和账号 |
 | 查看更多操作 | `F1` 或 `/help` |
+
+删除前会弹窗确认。确认后，Moon 会清除这条会话的本地索引、接力记录和草稿，保留项目文件和 Codex、Gemini 的原始历史。如果只是想把会话从左侧收起来，用 `/archive` 就好。
 
 ### 发出去的内容和权限
 
@@ -106,10 +109,13 @@ You’ll see a preview before each handoff. Press `i` to edit it and `Esc` to le
 | --- | --- |
 | Open your own project | Run `~/.local/bin/moon .` in its directory or use `--choose` to pick a folder |
 | Run tasks in parallel | `⌘ N` for a new chat, `⌘ J` to switch. Keep the window open while tasks run |
+| Delete a chat | Right-click a chat and choose **删除会话**, or type `/delete` in the main chat. In **已归档** (archived chats), select a chat and press `Shift + D` |
 | Ask a quick question | `/side Why not use >= 99 here?` · `⌘ K` toggles the read-only side chat |
 | Inspect a change | `⌘ G` for code, `⌘ P` to find a file, `/diff` for the latest changes |
 | Pick a model or check limits | `/model` and `/usage`. Available data varies by account and CLI |
 | See more commands | `F1` or `/help` |
+
+Moon asks for confirmation before deleting the local entry, handoff history and drafts for that chat. Your project files and the original Codex and Gemini histories stay intact. To hide a chat and keep it for later, use `/archive`.
 
 ### What gets shared
 

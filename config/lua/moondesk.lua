@@ -290,7 +290,8 @@ local commands={
   {'image','添加图片或粘贴截图','⌘ V'},{'attachments','查看或移除附件'},
   {'code','打开或收起代码','⌘ G'},{'file','附上当前代码文件'},{'diff','查看本轮改动'},
   {'status','查看会话信息'},{'rename','修改会话标题'},{'pin','切换置顶'},
-  {'archive','归档当前会话'},{'archived','恢复已归档的会话'},{'worktree','新建独立 Git 工作树'},
+  {'archive','归档当前会话'},{'archived','恢复或删除已归档的会话'},
+  {'delete','删除当前会话的 Moon 本地记录'},{'worktree','新建独立 Git 工作树'},
   {'approve','处理待确认操作'},{'stop','停止当前任务','⌃ C'},{'hide','收起右侧面板'},
   {'help','快捷键与操作提示','F1'}
 }
@@ -303,6 +304,7 @@ function D.help()
     {'划选代码或回答，再点浮条','空格 A 或 B'},{'侧聊 · /side 问题','⌘ K'},
     {'文件补全 / 查看命令','@ 或 / 再按 Tab'},{'粘贴图片与文字','⌘ V'},{'发送 / 换行','↵ / ⇧ ↵'},
     {'项目权限 / 处理审批','F10 / F9'},{'选择模型 / 账户额度','F5 / F8'},{'会话菜单','右键会话'},
+    {'归档 / 删除本地会话','/archive /delete'},
     {'保存文件 / 停止任务','⌘ S / ⌃ C'},{'正在运行的任务需要保留窗口','后台可切换会话'},
   }) do table.insert(items,{label=p[1],note=p[2]}) end
   local done=function() D.focus(c) end
@@ -398,6 +400,9 @@ function D.command(c,cmd,args)
   elseif cmd=='pin' then return H.pin(s)
   elseif cmd=='archive' then return H.archive(s)
   elseif cmd=='archived' then return H.search('',true)
+  elseif cmd=='delete' then
+    if c.is_side then return vim.notify('请从主对话删除整个会话。仅重置侧聊请用 /new。') end
+    return H.delete(s)
   elseif cmd=='worktree' then return H.worktree(s)
   elseif cmd=='help' then return D.help() end
 end
@@ -424,6 +429,9 @@ function D.submit(c)
   end
   if q=='/' then D.put(c,'/');return D.completion(c) end
   local cmd,args=q:match('^/([%w_]+)%s*(.*)$')
+  if cmd=='delete' and q:find('^/delete%s') then
+    return vim.notify('请单独输入 /delete 删除当前会话。已保留草稿。')
+  end
   if (cmd=='gemini' or cmd=='codex') and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then return D.command(c,cmd,args) end
   if (cmd=='side' or cmd=='btw') and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
     target=c.session.side
@@ -453,6 +461,14 @@ function D.submit(c)
 end
 local function bindings()
   local function bind(key,cb) vim.keymap.set({'n','i'},key,cb,{silent=true}) end
+  -- Neovim dispatches a right click to the focused buffer, even over the rail.
+  vim.keymap.set({'n','i'},'<RightMouse>',function()
+    local p=fn.getmousepos()
+    local row=p.winid==R.win and R.rows and R.rows[p.line]
+    if not row or not row.s then return '<RightMouse>' end
+    vim.schedule(function() vim.cmd.stopinsert();H.options(row.s) end)
+    return '<Ignore>'
+  end,{expr=true,silent=true})
   local function buttonfn(name,cb) _G['Moon'..name]=function() vim.schedule(cb) end end
   for _,suffix in ipairs({'Main','Side'}) do
     local function chan() return suffix=='Side' and H.active.side or H.active.main end
