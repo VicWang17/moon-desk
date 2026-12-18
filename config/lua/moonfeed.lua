@@ -1,0 +1,185 @@
+local a,H,E=vim.api,require('moonhub'),require('moonextras')
+local F={}
+local relay=require('moonrelay')
+local ns=a.nvim_create_namespace('MoonFeed')
+local hints=a.nvim_create_namespace('MoonHints')
+local function valid(w) return w and a.nvim_win_is_valid(w) end
+function F.hint(c)
+  if not c.input or not a.nvim_buf_is_valid(c.input) then return end
+  a.nvim_buf_clear_namespace(c.input,hints,0,-1)
+  if a.nvim_buf_line_count(c.input)==1 and a.nvim_buf_get_lines(c.input,0,1,false)[1]=='' then
+    local h=c.is_side and '  继续追问…' or ('  说说你想做什么…    @ 引用文件    / 命令    /'..(c.session.engine=='agy' and 'codex' or 'gemini')..' 接力')
+    if valid(c.prompt) and a.nvim_win_get_width(c.prompt)<vim.fn.strdisplaywidth(h)+2 then h='  输入问题…' end
+    a.nvim_buf_set_extmark(c.input,hints,0,0,{virt_text={{h,'MoonHint'}},virt_text_pos='overlay',hl_mode='combine'})
+  end
+end
+local art={
+  codex={'     ██     ',' ██████████ ','██ ▄▄  ▄▄ ██','██ ▀▀  ▀▀ ██',' ▀████████▀ ','  ▀▀    ▀▀  '},
+  agy={'      █   ▄ ','    ▄██▄ ▀█▀','  ▄▄████▄▄  ','▀▀████████▀▀','    ████    ','     ██     '},
+}
+local function welcome(c,line)
+  local w,h=a.nvim_win_get_width(c.win),a.nvim_win_get_height(c.win)
+  local s=c.session
+  local function center(txt,g,action)
+    line(string.rep(' ',math.max(0,math.floor((w-vim.fn.strdisplaywidth(txt))/2)-2))..txt,g,action)
+  end
+  if c.is_side then
+    line('');line('从当前对话分支，主任务继续运行。','MoonTip')
+    line('用 /new 从最新进度重新提问。','MoonTool')
+    return
+  end
+  for _=1,math.max(1,math.floor((h-13)/2)) do line('') end
+  local color=s.engine=='agy' and 'MoonSky' or 'MoonAssistant'
+  if h>15 then
+    for _,row in ipairs(art[s.engine]) do center(row,color) end
+    line('')
+  end
+  center('今天想在 '..H.trim(vim.fs.basename(s.root),math.max(8,w-28))..' 做点什么？','MoonLight')
+  line('')
+  if w>48 then
+    center('⌘ N  新会话     ⌘ P  找文件     ⌘ G  代码','MoonSub')
+  end
+end
+function F.render(c)
+  if not valid(c.win) or not c.buf or a.nvim_win_get_buf(c.win)~=c.buf then return end
+  if c.buf==a.nvim_get_current_buf() and vim.tbl_contains({'v','V',string.char(22)},vim.fn.mode()) then
+    c.deferred=true;return
+  end
+  c.deferred=nil
+  local lines,marks={},{}
+  c.actions={}
+  local function line(txt,group,action)
+    lines[#lines+1]='  '..txt
+    if group then marks[#marks+1]={#lines-1,group} end
+    c.actions[#lines]=action
+  end
+  local all=relay.transcript(c)
+  if #all==0 then
+    if not c.busy then welcome(c,line) end
+  else
+    local i=math.max(1,#all-179)
+    while i<=#all do
+      local m=all[i]
+      local e=m.engine or c.session.engine
+      if m.kind=='tool' then
+        local j=i
+        while all[j+1] and all[j+1].kind=='tool' do j=j+1 end
+        line('')
+        local act=function() m.open=not m.open;F.render(c) end
+        line((m.open and '▾ ' or '▸ ')..(j-i+1)..' 项操作   '..H.trim(all[j].text,a.nvim_win_get_width(c.win)-20),'MoonTool',act)
+        if m.open then
+          for k=i,j do
+            for _,x in ipairs(vim.split(all[k].text,'\n',{plain=true})) do line('  '..x,'MoonTip') end
+          end
+        end
+        i=j
+      else
+        line('')
+        if m.kind=='answer' then line(H.icon(e)..'  '..H.name(e),e=='agy' and 'MoonSky' or 'MoonAssistant')
+        elseif m.kind=='user' then line('你','MoonHeading')
+        elseif m.kind=='error' then line('请求未完成','MoonWarn') end
+        for _,x in ipairs(vim.split(m.text:gsub('\r',''),'\n',{plain=true})) do
+          line(x,({relay='MoonHeading',info='MoonTip',error='MoonError',user='MoonText'})[m.kind])
+        end
+      end
+      i=i+1
+    end
+  end
+  if c.diff and c.diff~='' and not c.is_side then
+    local plus,minus,paths=0,0,{}
+    for row in c.diff:gmatch('[^\n]+') do
+      if row:match('^%+%+%+ ') then
+        local path=row:sub(5):gsub('^b/','')
+        paths[#paths+1]=vim.fs.relpath(c.session.root,path) or path
+      elseif row:match('^%+') then plus=plus+1
+      elseif row:match('^%-') and not row:match('^%-%-%- ') then minus=minus+1 end
+    end
+    local title=#paths==1 and paths[1] or #paths>1 and (#paths..' 个文件') or '本轮改动'
+    line('')
+    line('  '..H.trim(title,math.max(10,a.nvim_win_get_width(c.win)-29))..'   +'..plus..'  −'..minus..'    查看改动 ›','MoonReady',function() H.ui.panel('diff') end)
+  end
+  if c.busy then line('');line(c.restoring and '···  恢复对话' or '···  正在处理','MoonTool') end
+  local follow=a.nvim_win_get_cursor(c.win)[1]>=a.nvim_buf_line_count(c.buf)-1
+  vim.bo[c.buf].modifiable=true
+  a.nvim_buf_clear_namespace(c.buf,ns,0,-1)
+  a.nvim_buf_set_lines(c.buf,0,-1,false,lines)
+  for _,m in ipairs(marks) do a.nvim_buf_set_extmark(c.buf,ns,m[1],0,{end_col=#lines[m[1]+1],hl_group=m[2]}) end
+  vim.bo[c.buf].modifiable=false
+  if #all>0 then E.highlight(c.buf) end
+  if (follow or c.force) and #all>0 then a.nvim_win_set_cursor(c.win,{#lines,0}) end
+  c.force=nil
+end
+function F.paint(c)
+  H.changed(c)
+  if not H.current(c) or c.queued then return end
+  c.queued=true
+  vim.defer_fn(function() c.queued=false;F.render(c) end,52)
+end
+function F.log(c,kind,text,id,delta)
+  if not text then return end
+  local m=id and c.index[id]
+  if m then m.text=delta and m.text..text or text
+  else
+    m={kind=kind,text=text,engine=c.session.engine}
+    c.messages[#c.messages+1]=m
+    if id then c.index[id]=m end
+  end
+  if kind=='user' or kind=='error' or #c.messages==1 then c.force=true end
+  F.paint(c)
+end
+function F.init(c,D)
+  if c.input and a.nvim_buf_is_valid(c.input) then return end
+  for _,k in ipairs({'buf','input'}) do
+    local b=a.nvim_create_buf(false,true)
+    c[k]=b
+    vim.bo[b].bufhidden='hide'
+    vim.bo[b].filetype=k=='input' and 'mooninput' or 'moonchat'
+    vim.bo[b].swapfile=false
+    vim.bo[b].undofile=false
+    vim.bo[b].undolevels=k=='input' and 100 or -1
+    vim.bo[b].modeline=false
+    vim.bo[b].modifiable=k=='input'
+    a.nvim_buf_set_name(b,'moon://'..(c.session.buffer_key or c.session.key)..(c.is_side and '/side/' or '/main/')..k)
+  end
+  local function map(b,m,k,f) vim.keymap.set(m,k,f,{buffer=b,silent=true,nowait=true}) end
+  map(c.buf,'n','i',function() D.focus(c) end)
+  local function act()
+    local fn=(c.actions or {})[vim.fn.line('.')]
+    if fn then fn() end
+  end
+  map(c.buf,'n','<CR>',act)
+  map(c.buf,{'n','i'},'<LeftRelease>',function() vim.cmd.stopinsert();act() end)
+  map(c.input,'n','<LeftRelease>',function() if a.nvim_get_current_buf()==c.input then vim.cmd.startinsert() end end)
+  map(c.input,{'n','i'},'<CR>',function() D.submit(c) end)
+  map(c.input,'i','<S-CR>','<CR>')
+  map(c.input,'i','<C-n>','<CR>')
+  map(c.input,{'n','i'},'<C-c>',function() D.stop(c) end)
+  map(c.input,'i','<Tab>',function() if not E.complete(c) then D.completion(c) end end)
+  map(c.input,'i','<Up>',function()
+    if a.nvim_buf_line_count(c.input)==1 and vim.fn.getline(1)=='' and c.last then D.put(c,c.last)
+    else vim.cmd('normal! gk') end
+  end)
+  a.nvim_create_autocmd({'TextChanged','TextChangedI','InsertEnter'},{buffer=c.input,callback=function() F.hint(c) end})
+  a.nvim_create_autocmd('ModeChanged',{buffer=c.buf,callback=function()
+    if c.deferred then vim.schedule(function() F.render(c) end) end
+  end})
+end
+function F.show(c,D,win,prompt)
+  F.init(c,D)
+  c.win=win
+  if a.nvim_win_get_buf(win)~=c.buf then a.nvim_win_set_buf(win,c.buf) end
+  if not valid(prompt) then
+    prompt=a.nvim_open_win(c.input,false,{win=win,split='below',height=4})
+  else a.nvim_win_set_buf(prompt,c.input) end
+  c.prompt=prompt
+  for _,w in ipairs({win,prompt}) do
+    local wo=vim.wo[w]
+    wo.number=false;wo.relativenumber=false;wo.signcolumn='no';wo.foldcolumn='0';wo.cursorline=false
+    wo.wrap=true;wo.linebreak=true;wo.breakindent=true;wo.scrolloff=1
+    local g=w==win and 'MoonChat' or 'MoonInput'
+    wo.winhighlight='Normal:'..g..',NormalNC:'..g..',EndOfBuffer:'..g
+    wo.winfixheight=w==prompt
+  end
+  F.hint(c);F.render(c)
+end
+return F

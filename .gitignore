@@ -1,0 +1,23 @@
+.DS_Store
+._*
+*.swp
+*.swo
+*~
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+
+# Local installs, CLI binaries, and account state
+*.app/
+config/.moon-desk-install
+config/bin/agy
+config/bin/codex
+config/bin/moon-pulse
+.config/
+.local/
+.codex/
+.gemini/

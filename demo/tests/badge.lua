@@ -1,0 +1,5 @@
+local badge = require("src.badge")
+assert(badge.format(0) == "–")
+assert(badge.format(9) == "9")
+assert(badge.format(99) == "99")
+print("Test passed")

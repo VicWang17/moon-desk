@@ -1,0 +1,117 @@
+-- Source only from relay_ui.py. Never let this check touch a real model executable.
+local a=vim.api
+local root=assert(vim.env.RELAY_ROOT)
+assert(vim.env.HOME==root..'/home' and vim.env.PATH==root..'/bin')
+for _,name in ipairs({'codex','agy'}) do
+  assert(vim.fn.exepath(name)==root..'/bin/'..name)
+end
+assert(vim.fn.executable(vim.fn.stdpath('config')..'/bin/agy')==0)
+local H,D=require('moonhub'),require('moondesk')
+local function buffer(b)
+  return table.concat(a.nvim_buf_get_lines(b,0,-1,false),'\n')
+end
+local function transcript() return buffer(H.active.main.buf) end
+local function draft() return buffer(H.active.main.input) end
+local function prompts()
+  local t={}
+  for _,l in ipairs(vim.fn.readfile(root..'/wire.jsonl')) do
+    local r=vim.json.decode(l)
+    if r.event=='prompt' then table.insert(t,r) end
+  end
+  return t
+end
+local function wait(what,fn)
+  local ok=vim.wait(3700,fn,15)
+  if not ok then
+    error(what..' timeout, '..vim.bo.filetype..' '..H.active.engine..' draft='..draft()..'\n'..transcript())
+  end
+end
+local function submit(text)
+  local c=H.active.main
+  D.put(c,text)
+  assert(draft()==text,draft())
+  D.submit(c)
+end
+local function preview(text,count)
+  submit(text)
+  wait('preview',function() return vim.bo.filetype=='moonpreview' end)
+  assert(#prompts()==count,'unexpected dispatch before confirmation')
+  assert(buffer(0):find(text:match('^/%w+%s+(.+)$'),1,true),buffer(0))
+end
+local function done(engine,answer)
+  wait(answer,function()
+    return H.active.engine==engine and not H.active.main.busy and transcript():find(answer,1,true)
+  end)
+  assert(not H.active.main.last_error,H.active.main.last_error)
+end
+local function transcript_check(n)
+  local terms={'原始问题-Q1','CODEX_STARTED','帮我review（编辑后）','GEMINI_REVIEW','继续追问-Q3','GEMINI_FOLLOWUP','实现方案','CODEX_RETURNED'}
+  local screen=transcript()
+  local prev=0
+  for i=1,n do
+    local s=terms[i]
+    local pos=screen:find(s,1,true)
+    assert(pos and pos>prev,'missing/out-of-order '..s..'\n'..screen)
+    assert(not screen:find(s,pos+#s,true),'duplicate or raw handoff text: '..s..'\n'..screen)
+    prev=pos
+  end
+  if n>=4 then assert(screen:find('Codex',1,true) and screen:find('Gemini',1,true),screen) end
+  for _,p in ipairs(prompts()) do
+    if p.text:find('CODEX_STARTED',1,true) or p.text:find('GEMINI_FOLLOWUP',1,true) then
+      assert(not screen:find(p.text,1,true),'forwarded payload visible to user')
+    end
+  end
+end
+local keyfile=root..'/session-key'
+local stop_at_gemini=vim.env.RELAY_END=='agy'
+local function checkpoint(key)
+  H.save(H.active)
+  vim.fn.writefile({key},keyfile)
+  local state=vim.fn.stdpath('state')
+  local record=vim.json.decode(table.concat(vim.fn.readfile(state..'/chats/'..key..'.json'),'\n'))
+  assert(record.engine==H.active.engine and record.id==H.active.main.id and record.link,vim.inspect(record))
+  local saved=state..'/relays/'..record.link..'.json'
+  assert(bit.band(vim.uv.fs_stat(saved).mode,63)==0)
+  assert(not table.concat(vim.fn.readfile(saved),'\n'):find('PREVIEW_EDIT_ONLY',1,true))
+end
+if vim.env.RELAY_PHASE=='send' then
+  local key=H.active.key
+  assert(H.active.engine=='codex')
+  submit('原始问题-Q1');done('codex','CODEX_STARTED');transcript_check(2)
+  local original=H.active.main.id
+  local cmd='/codex 请勿发送'
+  submit(cmd);vim.wait(110)
+  assert(#prompts()==1 and H.active.main.id==original and draft()==cmd and vim.bo.filetype~='moonpreview','same engine must retain draft')
+  preview('/gemini 帮我review',1)
+  require('moonrelay').cancel()
+  vim.wait(110)
+  assert(H.active.key==key and H.active.main.id==original and #prompts()==1 and vim.bo.filetype~='moonpreview' and draft()=='/gemini 帮我review')
+  preview('/gemini 帮我review',1)
+  a.nvim_buf_set_lines(0,1,1,false,{'PREVIEW_EDIT_ONLY'})
+  a.nvim_buf_set_lines(0,-2,-1,false,{'帮我review（编辑后）'})
+  require('moonrelay').confirm()
+  done('agy','GEMINI_REVIEW')
+  assert(H.active.key==key and H.active.main.last=='帮我review（编辑后）')
+  transcript_check(4)
+  if not stop_at_gemini then
+    submit('继续追问-Q3');done('agy','GEMINI_FOLLOWUP');transcript_check(6)
+    preview('/codex 实现方案',3)
+    require('moonrelay').confirm()
+    done('codex','CODEX_RETURNED')
+    assert(H.active.key==key and H.active.main.last=='实现方案' and H.active.main.id~=original)
+    transcript_check(8)
+  end
+  checkpoint(key)
+else
+  local key=vim.fn.readfile(keyfile)[1]
+  local s
+  for _,row in ipairs(H.all) do if row.key==key then s=row end end
+  assert(s,'saved session missing')
+  H.enter(s)
+  if stop_at_gemini then done('agy','GEMINI_REVIEW') else done('codex','CODEX_RETURNED') end
+  wait('prior segment',function() return transcript():find('CODEX_STARTED',1,true) end)
+  transcript_check(stop_at_gemini and 4 or 8)
+  assert(#prompts()==(stop_at_gemini and 2 or 4) and H.active.key==key and not H.active.main.busy)
+end
+assert(not transcript():find('PREVIEW_EDIT_ONLY',1,true),'handoff prompt leaked on screen')
+print('PASS '..vim.env.RELAY_PHASE)

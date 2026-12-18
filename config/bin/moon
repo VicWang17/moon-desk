@@ -1,0 +1,40 @@
+#!/bin/bash
+set -eu
+unset CDPATH
+launcher="$HOME/.config/moon-desk/bin/run"
+here=0
+if [[ ${1:-} == --here ]]; then here=1; shift; fi
+file=''
+case "${1:-}" in
+  --demo) dir="$HOME/.local/share/moon-desk/Moonbar" ;;
+  --choose) dir="$(/usr/bin/osascript -e 'POSIX path of (choose folder with prompt "Open a project in Moon Desk")')" || exit 0 ;;
+  --help|-h)
+    echo 'Usage: moon [--here] [directory | file | --demo | --choose]'
+    exit 0 ;;
+  *)
+    target="${1:-.}"
+    if [[ -d "$target" ]]; then dir="$target"
+    elif [[ -f "$target" ]]; then dir="$(dirname -- "$target")"; file="$(basename -- "$target")"
+    else echo 'Choose an existing directory or file.' >&2; exit 2; fi ;;
+esac
+dir="$(cd -- "$dir" && pwd -P)"
+args=("$dir")
+if [[ -n "$file" ]]; then args+=("$file"); fi
+if ((here)); then unset MOON_GLYPHS; exec "$launcher" "${args[@]}"; fi
+
+kitty=/Applications/kitty.app
+if [[ -d "$HOME/Applications/kitty.app" ]]; then kitty="$HOME/Applications/kitty.app"; fi
+if [[ ! -d "$kitty" ]]; then
+  echo 'Install kitty in Applications or run moon --here in this terminal.' >&2
+  exit 1
+fi
+exec /usr/bin/open -n -a "$kitty" --args --title "Moon Desk · ${dir##*/}" --directory "$dir" \
+  -o 'symbol_map U+EA90-U+EA92 Moon Desk Pixels' -o 'env MOON_GLYPHS=1' \
+  -o 'background=#252334' -o font_size=13.5 -o window_padding_width=7 -o background_opacity=0.90 \
+  -o macos_quit_when_last_window_closed=yes -o remember_window_size=no -o initial_window_width=164c -o initial_window_height=43c \
+  -o 'map cmd+s send_text all \x13' -o 'map cmd+b send_text all \x02' \
+  -o 'map cmd+p send_text all \x10' -o 'map cmd+k send_text all \x0b' \
+  -o 'map cmd+e send_text all \x05' -o 'map shift+enter send_text all \x0e' \
+  -o 'map cmd+n send_key f6' -o 'map cmd+j send_key f7' \
+  -o 'map cmd+g send_key ctrl+g' -o 'map cmd+v send_key f12' \
+  "$launcher" "${args[@]}"
