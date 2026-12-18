@@ -29,6 +29,7 @@ local function test()
  check('default','mooninput')
  dofile('checks/slash_ui.lua')(lua,get,key,waitfor,call)
  dofile('checks/appearance_ui.lua')(lua,get,key,waitfor,call)
+ dofile('checks/markdown_ui.lua')(lua,get,key,waitfor,call)
  local w=get('H.active.main.prompt')
  local y=call('win_get_position',w)[1]
  call('input_mouse','left','press','',0,y,96);vim.wait(60);call('input_mouse','left','release','',0,y,96)

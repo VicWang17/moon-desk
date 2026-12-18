@@ -41,6 +41,8 @@ return function(lua,get,key,waitfor)
     if opacity then
       local line=('\n'..get('AP.overlay()')..'\n'):match('\nbackground_opacity ([%d.]+)\n')
       assert(tonumber(line)==opacity/100,'wrong Kitty opacity')
+      local size=(font=='pixel' or font=='mixed') and 12 or 15
+      assert(tonumber(get('AP.overlay()'):match('font_size ([%d.]+)'))==size,'wrong Kitty font size')
     end
     return get(('AP.check(%q,%q,%d)'):format(theme,font,opacity or 100))
   end

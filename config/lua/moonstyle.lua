@@ -66,7 +66,7 @@ local function render(choice)
     ('background_opacity %d.%02d'):format(math.floor(choice.opacity/100),choice.opacity%100),
     'background '..t.bg,'foreground '..t.fg,
     'cursor '..t.accent,'cursor_text_color '..t.bg,'selection_background '..t.selection,
-    'selection_foreground '..t.fg,'font_size '..(font.pixel and '12.0' or '13.5')}
+    'selection_foreground '..t.fg,'font_size '..(font.pixel and '12.0' or '15.0')}
   if font.base then
     vim.list_extend(lines,{'font_family '..font.base,'bold_font auto','italic_font auto','bold_italic_font auto'})
     -- CoreText reports the double-width CJK family as proportional. Match it
@@ -103,11 +103,23 @@ local function apply(choice)
   vim.g.moon_font=choice.font
   vim.g.moon_opacity=choice.opacity
 end
+-- Upgrade only byte-for-byte matches for Moon's old generated overlays.
+-- Keep hand-edited Kitty settings and pixel font sizes intact.
+local function upgradeSize(choice)
+  local st=uv.fs_lstat(path)
+  if not st or st.type~='file' or st.size>4096 or st.uid~=uv.getuid() then return end
+  local before,n=render(choice):gsub('font_size 15%.0\n','font_size 13.5\n')
+  if n==0 then return end
+  local data=table.concat(fn.readfile(path,'b'),'\n')
+  if data==before or data==before:gsub('background_opacity 1%.00\n','') then save(choice) end
+end
 function M.setup()
-  apply(M.load())
+  local choice=M.load()
+  apply(choice)
   -- In separate Moon windows, keep the editor in sync with the same
   -- Kitty overlay. Observe only this file, never the user's kitty.conf.
   if managed then
+    pcall(upgradeSize,choice)
     local watch=uv.new_fs_event()
     if watch then
       watch:start(dir,{},vim.schedule_wrap(function(err,file)

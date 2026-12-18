@@ -1,6 +1,7 @@
 local a,H,E=vim.api,require('moonhub'),require('moonextras')
 local F={}
 local slash=require('moonslash')
+local md=require('moonmarkdown')
 local relay=require('moonrelay')
 local ns=a.nvim_create_namespace('MoonFeed')
 local hints=a.nvim_create_namespace('MoonHints')
@@ -50,7 +51,7 @@ local function prefix(c,all,first,width)
   local view=c.feed
   if not view or view.buf~=c.buf or view.tick~=a.nvim_buf_get_changedtick(c.buf)
     or view.width~=width or view.engine~=c.session.engine or view.root~=c.session.root or #all==0 then
-    return {buf=c.buf,width=width,engine=c.session.engine,root=c.session.root},first,0
+    return {buf=c.buf,width=width,engine=c.session.engine,root=c.session.root,reading=md.enabled()},first,0
   end
   local i=first
   while i<=#all do
@@ -102,16 +103,31 @@ function F.render(c)
     c.deferred=true;return
   end
   c.deferred=nil
+  md.window(c.win)
   local all=relay.transcript(c,limit)
   local first=math.max(1,#all-limit+1)
   local width=a.nvim_win_get_width(c.win)
   local view,i,offset=prefix(c,all,first,width)
+  -- A display-only toggle must not replace text or move the reader's cursor.
+  -- prefix() has already dropped any messages that are about to be rewritten.
+  if view.reading~=md.enabled() then
+    view.reading=md.enabled()
+    a.nvim_buf_clear_namespace(c.buf,md.ns,0,-1)
+    if view.reading then
+      for _,m in ipairs(view) do
+        if m.kind=='answer' then
+          local body=vim.split(m.text:gsub('\r',''),'\n',{plain=true})
+          md.draw(c.buf,body,m.rows-#body,width)
+        end
+      end
+    end
+  end
   if not i then
     if c.force then a.nvim_win_set_cursor(c.win,{a.nvim_buf_line_count(c.buf),0}) end
     c.force=nil
     return
   end
-  local lines,marks={},{}
+  local lines,marks,replies={},{},{}
   if offset==0 then c.actions={} else
     for row in pairs(c.actions) do if row>offset then c.actions[row]=nil end end
   end
@@ -144,9 +160,11 @@ function F.render(c)
         if m.kind=='answer' then line(H.icon(e)..'  '..H.name(e),e=='agy' and 'MoonSky' or 'MoonAssistant')
         elseif m.kind=='user' then line('你','MoonHeading')
         elseif m.kind=='error' then line('请求未完成','MoonWarn') end
-        for _,x in ipairs(vim.split(m.text:gsub('\r',''),'\n',{plain=true})) do
-          line(x,colors[m.kind])
+        local body=vim.split(m.text:gsub('\r',''),'\n',{plain=true})
+        if view.reading and m.kind=='answer' then
+          replies[#replies+1]={lines=body,base=offset+#lines}
         end
+        for _,x in ipairs(body) do line(x,colors[m.kind]) end
       end
       for n=start,i do
         local item=all[n]
@@ -168,9 +186,11 @@ function F.render(c)
   local follow=a.nvim_win_get_cursor(c.win)[1]>=a.nvim_buf_line_count(c.buf)-1
   vim.bo[c.buf].modifiable=true
   a.nvim_buf_clear_namespace(c.buf,ns,offset,-1)
+  a.nvim_buf_clear_namespace(c.buf,md.ns,offset,-1)
   a.nvim_buf_set_lines(c.buf,offset,-1,false,lines)
   for _,m in ipairs(marks) do a.nvim_buf_set_extmark(c.buf,ns,offset+m[1],0,{end_col=#lines[m[1]+1],hl_group=m[2]}) end
   vim.bo[c.buf].modifiable=false
+  for _,reply in ipairs(replies) do md.draw(c.buf,reply.lines,reply.base,width) end
   view.diff,view.busy,view.restoring,view.compacting=c.diff,c.busy,c.restoring,c.compacting
   view.tick=a.nvim_buf_get_changedtick(c.buf)
   c.feed=#all>0 and view or nil
@@ -255,6 +275,7 @@ function F.show(c,D,win,prompt)
     local wo=vim.wo[w]
     wo.number=false;wo.relativenumber=false;wo.signcolumn='no';wo.foldcolumn='0';wo.cursorline=false
     wo.wrap=true;wo.linebreak=true;wo.breakindent=true;wo.scrolloff=1
+    if w==prompt then wo.conceallevel=0;wo.concealcursor='' end
     local g=w==win and 'MoonChat' or 'MoonInput'
     wo.winhighlight='Normal:'..g..',NormalNC:'..g..',EndOfBuffer:'..g
     wo.winfixheight=w==prompt

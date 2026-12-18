@@ -36,7 +36,7 @@ if [[ ! -e "$appearance" ]]; then
   (umask 077; mkdir -p "$state"; set -C
    printf '%s\n' '# Moon theme github-dark' '# Moon font default' 'background #0d1117' \
      'foreground #e6edf3' 'cursor #79c0ff' 'cursor_text_color #0d1117' \
-     'selection_background #26486d' 'selection_foreground #e6edf3' 'font_size 13.5' > "$appearance") || [[ -f "$appearance" ]]
+     'selection_background #26486d' 'selection_foreground #e6edf3' 'font_size 15.0' > "$appearance") || [[ -f "$appearance" ]]
 fi
 if [[ ! -f "$appearance" || -L "$appearance" ]]; then echo "Invalid Moon appearance file." >&2; exit 1; fi
 config=(--config "$HOME/.config/moon-desk/kitty.conf" --config "$appearance")

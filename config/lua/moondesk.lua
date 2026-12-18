@@ -184,7 +184,7 @@ local function rerender()
   if not H.active then return end
   for _,c in ipairs({H.active.main,H.active.side}) do
     if ok(c.win) then
-      if #c.messages==0 then F.render(c) end
+      if #c.messages==0 or (c.feed and c.feed.width~=a.nvim_win_get_width(c.win)) then F.render(c) end
       F.hint(c)
     end
   end
@@ -325,6 +325,7 @@ local commands={
   {'context','上下文占用、缓存与自动压缩'},{'usage','剩余额度、重置时间','F8'},
   {'theme','切换配色主题'},{'font','选择字体 · 中英文像素字'},
   {'opacity','背景不透明度 · 100 为完全不透明'},
+  {'md','Markdown 阅读模式与原文切换 · on / raw'},
   {'permissions','切换并记住项目权限','F10'},{'queue','管理排队消息或追加一句话'},
   {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
   {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
@@ -365,6 +366,7 @@ function D.help()
     {'退出 Moon Desk','/q 或 /quit'},
     {'主题和字体','/theme 或 /font'},
     {'背景不透明度 · 默认 100%','/opacity'},
+    {'Markdown 阅读模式与原文切换','/md'},
   }) do table.insert(items,{label=p[1],note=p[2]}) end
   local done=function() D.focus(c) end
   P.open({title='Moon  /  帮助',items=items,width=62,select=done,cancel=done,footer='↵ 或 Esc 关闭'})
@@ -484,6 +486,14 @@ end
 function D.command(c,cmd,args)
   local s=c.session
   if cmd=='quit' then return quit(c) end
+  if cmd=='md' then
+    if not require('moonmarkdown').switch(args) then return end
+    a.nvim_buf_set_lines(c.input,0,-1,false,{''})
+    F.hint(c)
+    F.render(s.main)
+    F.render(s.side)
+    return
+  end
   if cmd=='theme' or cmd=='font' or cmd=='opacity' then return require('moonstyle').command(H,c,cmd,args) end
   if cmd=='context' then return context.open(H,c) end
   if cmd=='gemini' or cmd=='codex' then return require('moonrelay').request(H,c,cmd,args) end
@@ -580,7 +590,7 @@ function D.submit(c)
   end
   if cmd and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
     local s=c.session
-    if cmd=='theme' or cmd=='font' or cmd=='opacity' then return D.command(c,cmd,args) end
+    if cmd=='theme' or cmd=='font' or cmd=='opacity' or cmd=='md' then return D.command(c,cmd,args) end
     if cmd=='queue' or cmd=='steer' then
       if cmd=='queue' and args=='' then clear() end
       return D.command(c,cmd,args)
@@ -700,6 +710,7 @@ local function bindings()
   bind('<F10>',buttons.Permissions)
 end
 function D.setup(root,file)
+  require('moonmarkdown').setup()
   bindings()
   E.setup({root=root,current=current,focus=D.focus,refresh=D.refresh})
   selectopts.attach=D.attach

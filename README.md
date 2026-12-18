@@ -37,7 +37,7 @@ bash install.sh
 
 ### 换配色、字体和背景不透明度
 
-输入 `/theme`、`/font` 或 `/opacity`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，默认字体沿用 Kitty 的设置。
+输入 `/theme`、`/font` 或 `/opacity`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，字体沿用 Kitty 的字族。Moon 专用窗口的常规字号为 15 pt，像素和混合字体保持 12 pt。
 
 | 想要的效果 | 输入 |
 | --- | --- |
@@ -50,6 +50,12 @@ bash install.sh
 Moon 专用窗口默认**完全不透明**。`/opacity` 可以选预设，也可以直接输入 0 到 100 的整数。数值越小，壁纸越明显。`/opacity 90` 恢复原来的效果，`/opacity 100` 或 `/opacity default` 恢复不透明。这个设置只影响主背景，侧栏和输入框保留实色。更换主题或字体时，原来的不透明度会保留。
 
 专用 Kitty 窗口会自动加载新设置。用 `moon --here` 时，配色会在编辑器里生效，字体和不透明度留到下次用 `moon` 打开专用窗口。选择保存在 Moon 自己的 `appearance.conf`，默认位于 `~/.local/state/moon-desk/`。安装器把 [Fusion Pixel 12px 简体版](assets/fusion-pixel/SOURCE.md) 放进当前用户的字体目录，普通 Kitty 配置保持原样。像素字库没有收录的汉字由系统字体补上。
+
+### 阅读回复和查看 Markdown 原文
+
+主对话和侧聊默认开启阅读模式。标题、引用、清单和代码块会分层显示，表格按中英文的实际宽度对齐。窗口太窄时，表格会先收紧间距，再按原文换行。
+
+输入 `/md` 就能在阅读和原文之间切换。也可以用 `/md raw` 查看完整链接和格式标记，用 `/md on` 恢复排版。Moon 会记住上次选择。复制和划词提问依然使用原文。
 
 ### 聊很长也能接着做吗？
 
@@ -150,7 +156,7 @@ Type `/` in an empty main or side prompt to see commands for that chat. Keep typ
 
 ### Choose a theme, font or background opacity
 
-Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`.
+Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`. Dedicated Moon windows use your Kitty font family at 15 pt by default. Pixel and mixed fonts stay at 12 pt.
 
 | Look | Commands |
 | --- | --- |
@@ -163,6 +169,12 @@ Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Ent
 Moon windows are **fully opaque by default**. Type `/opacity` for presets or enter a whole percentage from 0 to 100. Lower values show more of the wallpaper. Use `/opacity 90` for the previous look or `/opacity 100` or `/opacity default` for a solid background. The sidebar and prompt stay solid. Switching themes or fonts preserves your choice.
 
 Dedicated Kitty windows reload Moon’s settings automatically. With `moon --here`, colors apply inside Neovim and the font and opacity are saved for the next dedicated window. Moon stores these preferences in its own `appearance.conf`, normally under `~/.local/state/moon-desk/`. The installer adds [Fusion Pixel 12px Simplified Chinese](assets/fusion-pixel/SOURCE.md) to your user fonts and leaves your regular Kitty configuration alone. Characters outside the pixel font’s coverage use system fallback.
+
+### Read replies or view Markdown source
+
+Reading mode is on by default in the main chat and side chat. It styles headings, quotes, checklists and code blocks. Tables account for the width of Chinese and English text. In narrow panes, they drop extra padding first, then fall back to wrapping.
+
+Type `/md` to toggle views, `/md raw` to see full URLs and Markdown markers, or `/md on` to return to reading mode. Moon remembers your choice. Copying or asking about a selection still uses the source text.
 
 ### Keep going in long chats
 

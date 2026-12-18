@@ -254,7 +254,11 @@ function M.highlight(buf)
   if not buf or not a.nvim_buf_is_valid(buf) then return end
   if not vim.b[buf].moon_markdown then
     vim.b[buf].moon_markdown=true
-    pcall(vim.treesitter.start,buf,'markdown')
+    if vim.bo[buf].filetype=='moonchat' then
+      pcall(require('moonmarkdown').highlight,buf)
+    else
+      pcall(vim.treesitter.start,buf,'markdown')
+    end
   end
   if waiting[buf] then return end
   waiting[buf]=true
