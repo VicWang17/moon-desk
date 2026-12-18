@@ -20,7 +20,26 @@ local aliases={
     mocha='catppuccin-mocha',tokyo='tokyo-night',gruvbox='gruvbox-dark',light='github-light',['默认']='github-dark'},
   font={kitty='default',fusion='pixel',['像素']='pixel',['混合']='mixed',['默认']='default'},
 }
+local function opacityItem(n)
+  local desc=n==100 and '完全不透明 · 默认' or n==90 and '轻微透出壁纸' or n==0 and '背景完全透明' or ''
+  return {id=n,name=n..'%',desc=desc}
+end
+local function opacityItems(value)
+  local list={}
+  for _,n in ipairs({100,90,80,70,60,50}) do list[#list+1]=opacityItem(n) end
+  for _,item in ipairs(list) do if item.id==value then return list end end
+  list[#list+1]=opacityItem(value)
+  table.sort(list,function(x,y) return x.id>y.id end)
+  return list
+end
 local function find(kind,id)
+  if kind=='opacity' then
+    id=vim.trim(id):lower()
+    if id=='default' or id=='默认' then return opacityItem(100) end
+    local n=tonumber(id:match('^(%d%d?%d?)%%?$') or '')
+    if n and n<=100 then return opacityItem(n) end
+    return
+  end
   id=vim.trim(id):lower():gsub('[%s_]+','-')
   id=aliases[kind][id] or id
   for _,item in ipairs(kind=='theme' and palette.list or fonts) do
@@ -29,19 +48,23 @@ local function find(kind,id)
 end
 
 function M.load()
-  local fallback={theme=palette.default,font='default'}
+  local fallback={theme=palette.default,font='default',opacity=100}
   local stat=uv.fs_lstat(path)
   if not stat or stat.type~='file' or stat.size>65536 then return fallback end
-  local ok,lines=pcall(fn.readfile,path,'',2)
+  local ok,lines=pcall(fn.readfile,path,'',3)
   if not ok then return fallback end
   local theme=find('theme',(lines[1] or ''):match('^# Moon theme ([a-z%-]+)$') or '')
   local font=find('font',(lines[2] or ''):match('^# Moon font ([a-z%-]+)$') or '')
-  return {theme=theme and theme.id or fallback.theme,font=font and font.id or fallback.font}
+  local alpha=tonumber((lines[3] or ''):match('^background_opacity ([%d.]+)$') or '')
+  local opacity=alpha and alpha<=1 and math.floor(alpha*100+.5) or fallback.opacity
+  return {theme=theme and theme.id or fallback.theme,font=font and font.id or fallback.font,opacity=opacity}
 end
 
 local function render(choice)
   local t,font=palette.get(choice.theme),find('font',choice.font)
-  local lines={'# Moon theme '..t.id,'# Moon font '..font.id,'background '..t.bg,'foreground '..t.fg,
+  local lines={'# Moon theme '..t.id,'# Moon font '..font.id,
+    ('background_opacity %d.%02d'):format(math.floor(choice.opacity/100),choice.opacity%100),
+    'background '..t.bg,'foreground '..t.fg,
     'cursor '..t.accent,'cursor_text_color '..t.bg,'selection_background '..t.selection,
     'selection_foreground '..t.fg,'font_size '..(font.pixel and '12.0' or '13.5')}
   if font.base then
@@ -78,6 +101,7 @@ local function apply(choice)
   palette.apply(choice.theme,managed)
   vim.g.moon_theme=choice.theme
   vim.g.moon_font=choice.font
+  vim.g.moon_opacity=choice.opacity
 end
 function M.setup()
   apply(M.load())
@@ -89,7 +113,7 @@ function M.setup()
       watch:start(dir,{},vim.schedule_wrap(function(err,file)
         if not err and file=='appearance.conf' and not watch:is_closing() then
           local x=M.load()
-          if x.theme~=vim.g.moon_theme or x.font~=vim.g.moon_font then apply(x) end
+          if x.theme~=vim.g.moon_theme or x.font~=vim.g.moon_font or x.opacity~=vim.g.moon_opacity then apply(x) end
         end
       end))
       a.nvim_create_autocmd('VimLeavePre',{once=true,callback=function() watch:stop();watch:close() end})
@@ -99,6 +123,8 @@ end
 
 function M.command(H,c,kind,args)
   local theme=kind=='theme'
+  local opacity=kind=='opacity'
+  local label=theme and '主题' or opacity and '背景不透明度' or '字体'
   local function focus() if H.current(c) then H.ui.focus(c) end end
   local function choose(item)
     if not H.current(c) then return end
@@ -113,23 +139,27 @@ function M.command(H,c,kind,args)
     a.nvim_buf_set_lines(c.input,0,-1,false,{''})
     H.ui.refresh()
     focus()
-    if not theme and not managed then vim.notify('已保存字体。用 moon 新开专用 Kitty 窗口时生效。') end
+    if not theme and not managed then vim.notify('已保存'..label..'。用 moon 新开专用 Kitty 窗口时生效。') end
   end
   if args~='' then
     local item=find(kind,args)
     if item then return choose(item) end
+    if opacity then return vim.notify('不透明度请输入 0 到 100 的整数，例如 /opacity 90。已保留草稿。') end
     return vim.notify('没有这个选项。输入 /'..kind..' 查看列表，草稿已保留。')
   end
   a.nvim_buf_set_lines(c.input,0,-1,false,{''})
   local items,start={},1
-  for i,v in ipairs(theme and palette.list or fonts) do
+  local options=theme and palette.list or opacity and opacityItems(vim.g.moon_opacity) or fonts
+  for i,v in ipairs(options) do
     local active=vim.g['moon_'..kind]==v.id
     if active then start=i end
     items[i]={id=v.id,label=v.name..'   '..v.desc,active=active,note='/'..kind..' '..v.id,
       colors=theme and {v.accent,v.secondary,v.green} or nil}
   end
-  picker.open({title=theme and '外观 · 主题' or '外观 · 字体',width=78,items=items,start=start,
-    footer=theme and '↑↓ 选择    ↵ 应用并记住    Esc 取消' or '中英示例   月光 Moon 0123    ↵ 应用    Esc 取消',
+  picker.open({title='外观 · '..label,width=78,items=items,start=start,
+    footer=theme and '↑↓ 选择    ↵ 应用并记住    Esc 取消'
+      or opacity and '数值越大越不透明    /opacity 85 自定义    ↵ 应用    Esc 取消'
+      or '中英示例   月光 Moon 0123    ↵ 应用    Esc 取消',
     cancel=focus,select=choose})
 end
 return M

@@ -18,7 +18,7 @@ Ask Codex to write a patch, get a second opinion from Gemini, then hand it back 
 
 ### 先跑起来
 
-需要 macOS、Git 和 [Neovim](https://neovim.io/) 0.11 或更新版。推荐装 [Kitty](https://sw.kovidgoyal.net/kitty/)，这样能直接用图里的半透明窗口、像素图标和 Mac 快捷键。部分图标显示成方框时，可以给 Kitty 配一款 Nerd Font。
+需要 macOS、Git 和 [Neovim](https://neovim.io/) 0.11 或更新版。推荐装 [Kitty](https://sw.kovidgoyal.net/kitty/)，这样能调节窗口背景的不透明度，还能用像素图标和 Mac 快捷键。部分图标显示成方框时，可以给 Kitty 配一款 Nerd Font。
 
 聊天用的是你自己的命令行客户端。装好并登录 [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) 或 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)（`agy`，负责 Gemini）。只用一个也可以，两个都装好才能互相接力。
 
@@ -35,9 +35,9 @@ bash install.sh
 
 **退出 Moon Desk** 时，在主对话或侧聊输入 `/q` 或 `/quit`，按回车即可关闭当前 Moon 窗口。有任务、排队消息或草稿时会先询问，按 `Esc` 可以返回。未保存的文件会由 Neovim 单独提示。
 
-### 换配色和字体
+### 换配色、字体和背景不透明度
 
-输入 `/theme` 或 `/font`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，默认字体沿用 Kitty 的设置。
+输入 `/theme`、`/font` 或 `/opacity`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，默认字体沿用 Kitty 的设置。
 
 | 想要的效果 | 输入 |
 | --- | --- |
@@ -47,7 +47,9 @@ bash install.sh
 | 中文像素字，英文用 Menlo | `/font mixed` |
 | 普通等宽字体或恢复默认 | `/font menlo`、`/font monaco`、`/font default` |
 
-专用 Kitty 窗口会自动加载新设置。用 `moon --here` 时，配色会在编辑器里生效，字体选择留到下次用 `moon` 打开专用窗口。选择保存在 Moon 自己的 `appearance.conf`，默认位于 `~/.local/state/moon-desk/`。安装器把 [Fusion Pixel 12px 简体版](assets/fusion-pixel/SOURCE.md) 放进当前用户的字体目录，普通 Kitty 配置保持原样。像素字库没有收录的汉字由系统字体补上。
+Moon 专用窗口默认**完全不透明**。`/opacity` 可以选预设，也可以直接输入 0 到 100 的整数。数值越小，壁纸越明显。`/opacity 90` 恢复原来的效果，`/opacity 100` 或 `/opacity default` 恢复不透明。这个设置只影响主背景，侧栏和输入框保留实色。更换主题或字体时，原来的不透明度会保留。
+
+专用 Kitty 窗口会自动加载新设置。用 `moon --here` 时，配色会在编辑器里生效，字体和不透明度留到下次用 `moon` 打开专用窗口。选择保存在 Moon 自己的 `appearance.conf`，默认位于 `~/.local/state/moon-desk/`。安装器把 [Fusion Pixel 12px 简体版](assets/fusion-pixel/SOURCE.md) 放进当前用户的字体目录，普通 Kitty 配置保持原样。像素字库没有收录的汉字由系统字体补上。
 
 ### 聊很长也能接着做吗？
 
@@ -129,7 +131,7 @@ You can select a few lines and ask about them, or use `/side` to ask a quick que
 
 ### Get started
 
-You’ll need macOS, Git and [Neovim](https://neovim.io/) 0.11 or later. [Kitty](https://sw.kovidgoyal.net/kitty/) gives you the translucent window, pixel icons and Mac shortcuts shown above. If some icons appear as squares, try a Nerd Font in Kitty.
+You’ll need macOS, Git and [Neovim](https://neovim.io/) 0.11 or later. [Kitty](https://sw.kovidgoyal.net/kitty/) supports adjustable background opacity, pixel icons and Mac shortcuts. If some icons appear as squares, try a Nerd Font in Kitty.
 
 Install and sign in to [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) or [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) (`agy`, for Gemini). Either works on its own. To hand a conversation back and forth, you’ll need both.
 
@@ -146,9 +148,9 @@ Type `/` in an empty main or side prompt to see commands for that chat. Keep typ
 
 **To quit Moon Desk**, type `/q` or `/quit` in the main or side chat and press Enter. This closes the current Moon window. If there are running tasks, queued messages or drafts, Moon asks first. Press `Esc` to go back. Neovim prompts separately for unsaved files.
 
-### Choose a theme or font
+### Choose a theme, font or background opacity
 
-Type `/theme` or `/font`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`.
+Type `/theme`, `/font` or `/opacity`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`.
 
 | Look | Commands |
 | --- | --- |
@@ -158,7 +160,9 @@ Type `/theme` or `/font`, select with the arrow keys, then press Enter to apply 
 | Pixel Chinese with Menlo for English | `/font mixed` |
 | System fonts or your usual Kitty font | `/font menlo`, `/font monaco`, `/font default` |
 
-Dedicated Kitty windows reload Moon’s settings automatically. With `moon --here`, colors apply inside Neovim and the font is saved for the next dedicated window. Moon stores these preferences in its own `appearance.conf`, normally under `~/.local/state/moon-desk/`. The installer adds [Fusion Pixel 12px Simplified Chinese](assets/fusion-pixel/SOURCE.md) to your user fonts and leaves your regular Kitty configuration alone. Characters outside the pixel font’s coverage use system fallback.
+Moon windows are **fully opaque by default**. Type `/opacity` for presets or enter a whole percentage from 0 to 100. Lower values show more of the wallpaper. Use `/opacity 90` for the previous look or `/opacity 100` or `/opacity default` for a solid background. The sidebar and prompt stay solid. Switching themes or fonts preserves your choice.
+
+Dedicated Kitty windows reload Moon’s settings automatically. With `moon --here`, colors apply inside Neovim and the font and opacity are saved for the next dedicated window. Moon stores these preferences in its own `appearance.conf`, normally under `~/.local/state/moon-desk/`. The installer adds [Fusion Pixel 12px Simplified Chinese](assets/fusion-pixel/SOURCE.md) to your user fonts and leaves your regular Kitty configuration alone. Characters outside the pixel font’s coverage use system fallback.
 
 ### Keep going in long chats
 

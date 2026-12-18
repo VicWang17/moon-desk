@@ -41,7 +41,7 @@ trap 'rm -r -- "$stage"' EXIT
 new="$stage/config"
 mkdir -p "$new/bin" "$new/lua"
 touch "$new/.moon-desk-install"
-cp config/init.lua "$new/"
+cp config/init.lua config/kitty.conf "$new/"
 cp config/lua/moon*.lua "$new/lua/"
 cp config/bin/moon config/bin/run "$new/bin/"
 chmod +x "$new/bin/moon" "$new/bin/run"

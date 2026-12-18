@@ -324,6 +324,7 @@ local commands={
   {'side','打开侧聊或直接提问','⌘ K'},{'review','Codex 审查 · 加 gemini 开只读侧栏'},
   {'context','上下文占用、缓存与自动压缩'},{'usage','剩余额度、重置时间','F8'},
   {'theme','切换配色主题'},{'font','选择字体 · 中英文像素字'},
+  {'opacity','背景不透明度 · 100 为完全不透明'},
   {'permissions','切换并记住项目权限','F10'},{'queue','管理排队消息或追加一句话'},
   {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
   {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
@@ -363,6 +364,7 @@ function D.help()
     {'保存文件 / 停止任务','⌘ S / ⌃ C'},{'正在运行的任务需要保留窗口','后台可切换会话'},
     {'退出 Moon Desk','/q 或 /quit'},
     {'主题和字体','/theme 或 /font'},
+    {'背景不透明度 · 默认 100%','/opacity'},
   }) do table.insert(items,{label=p[1],note=p[2]}) end
   local done=function() D.focus(c) end
   P.open({title='Moon  /  帮助',items=items,width=62,select=done,cancel=done,footer='↵ 或 Esc 关闭'})
@@ -482,7 +484,7 @@ end
 function D.command(c,cmd,args)
   local s=c.session
   if cmd=='quit' then return quit(c) end
-  if cmd=='theme' or cmd=='font' then return require('moonstyle').command(H,c,cmd,args) end
+  if cmd=='theme' or cmd=='font' or cmd=='opacity' then return require('moonstyle').command(H,c,cmd,args) end
   if cmd=='context' then return context.open(H,c) end
   if cmd=='gemini' or cmd=='codex' then return require('moonrelay').request(H,c,cmd,args) end
   if cmd=='queue' then
@@ -578,7 +580,7 @@ function D.submit(c)
   end
   if cmd and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
     local s=c.session
-    if cmd=='theme' or cmd=='font' then return D.command(c,cmd,args) end
+    if cmd=='theme' or cmd=='font' or cmd=='opacity' then return D.command(c,cmd,args) end
     if cmd=='queue' or cmd=='steer' then
       if cmd=='queue' and args=='' then clear() end
       return D.command(c,cmd,args)

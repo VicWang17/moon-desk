@@ -59,6 +59,10 @@ install_minimal
 [[ $(cat "$demo/src/badge.lua") == edited ]]
 [[ $(cat "$config".backup.*/init.lua) == edited ]]
 cmp config/init.lua "$config/init.lua"
+cmp config/kitty.conf "$config/kitty.conf"
+grep -qx 'background_opacity 1.0' "$config/kitty.conf"
+grep -qx 'dynamic_background_opacity yes' "$config/kitty.conf"
+if grep -q -- '-o background_opacity=' "$config/bin/moon"; then exit 1; fi
 [[ $(cat "$HOME/.config/nvim/init.lua") == original ]]
 [[ $(cat "$HOME/.config/kitty/kitty.conf") == original ]]
 [[ $(cat "$HOME/Library/Fonts/$pixel") == original ]]

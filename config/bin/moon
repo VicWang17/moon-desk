@@ -39,7 +39,7 @@ if [[ ! -e "$appearance" ]]; then
      'selection_background #26486d' 'selection_foreground #e6edf3' 'font_size 13.5' > "$appearance") || [[ -f "$appearance" ]]
 fi
 if [[ ! -f "$appearance" || -L "$appearance" ]]; then echo "Invalid Moon appearance file." >&2; exit 1; fi
-config=(--config "$appearance")
+config=(--config "$HOME/.config/moon-desk/kitty.conf" --config "$appearance")
 for file in "${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf" \
   "$HOME/.config/kitty/kitty.conf" "$HOME/Library/Preferences/kitty/kitty.conf"; do
   if [[ -f "$file" ]]; then config=(--config "$file" "${config[@]}"); break; fi
@@ -47,7 +47,7 @@ done
 exec /usr/bin/open -n -a "$kitty" --args --title "Moon Desk · ${dir##*/}" --directory "$dir" \
   "${config[@]}" -o auto_reload_config=0.1 -o "env MOON_DESK_APPEARANCE=$appearance" \
   -o 'symbol_map U+EA90-U+EA92 Moon Desk Pixels' -o 'env MOON_GLYPHS=1' \
-  -o window_padding_width=7 -o background_opacity=0.90 \
+  -o window_padding_width=7 \
   -o macos_quit_when_last_window_closed=yes -o remember_window_size=no -o initial_window_width=164c -o initial_window_height=43c \
   -o 'map cmd+s send_text all \x13' -o 'map cmd+b send_text all \x02' \
   -o 'map cmd+p send_text all \x10' -o 'map cmd+k send_text all \x0b' \
