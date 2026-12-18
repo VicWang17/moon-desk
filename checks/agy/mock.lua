@@ -111,6 +111,14 @@ for _,level in ipairs({'readonly','full','default'}) do
   end
 end
 assert(launches.full==1)
+local peer=new()
+peer.engine='codex';peer.main.id='codex-only';peer.permission='full'
+local review={session=peer,is_side=true,is_review=true,engine='agy',messages={},index={}}
+A.start(review,'independent review',{},'review')
+wait(function() return not review.busy end)
+assert(not review.last_error and review.ag_mode=='plan' and review.ag_server.level=='readonly')
+assert(asked==1 and review.messages[#review.messages].text=='streaming' and peer.main.id=='codex-only')
+A.reset(review)
 local list
 A.history(project,function(t,e) assert(not e,e);list=t end)
 wait(function() return list end)

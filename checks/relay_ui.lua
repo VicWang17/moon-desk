@@ -36,7 +36,7 @@ local function preview(text,count)
   submit(text)
   wait('preview',function() return vim.bo.filetype=='moonpreview' end)
   assert(#prompts()==count,'unexpected dispatch before confirmation')
-  assert(buffer(0):find(text:match('^/%w+%s+(.+)$'),1,true),buffer(0))
+  assert(buffer(0):find(text:match('^/%w+%s+(.+)$'):gsub('^%-%-new ',''),1,true),buffer(0))
 end
 local function done(engine,answer)
   wait(answer,function()
@@ -45,7 +45,7 @@ local function done(engine,answer)
   assert(not H.active.main.last_error,H.active.main.last_error)
 end
 local function transcript_check(n)
-  local terms={'原始问题-Q1','CODEX_STARTED','帮我review（编辑后）','GEMINI_REVIEW','继续追问-Q3','GEMINI_FOLLOWUP','实现方案','CODEX_RETURNED'}
+  local terms={'原始问题-Q1','CODEX_STARTED','帮我review（编辑后）','GEMINI_REVIEW','继续追问-Q3','GEMINI_FOLLOWUP','实现方案','CODEX_RETURNED','再审-Q5','GEMINI_RETURNED'}
   local screen=transcript()
   local prev=0
   for i=1,n do
@@ -82,6 +82,14 @@ if vim.env.RELAY_PHASE=='send' then
   local cmd='/codex 请勿发送'
   submit(cmd);vim.wait(110)
   assert(#prompts()==1 and H.active.main.id==original and draft()==cmd and vim.bo.filetype~='moonpreview','same engine must retain draft')
+  submit('/gemini 帮我review API_KEY=remove-me')
+  wait('redacted preview',function() return vim.bo.filetype=='moonpreview' end)
+  assert(buffer(0):find('[REDACTED]',1,true) and not buffer(0):find('remove-me',1,true))
+  a.nvim_buf_set_lines(0,1,1,false,{'Authorization: Bearer edit-only'})
+  require('moonrelay').confirm()
+  assert(vim.bo.filetype=='moonpreview' and not buffer(0):find('edit-only',1,true) and #prompts()==1)
+  require('moonrelay').cancel()
+  assert(draft()=='/gemini 帮我review API_KEY=remove-me')
   preview('/gemini 帮我review',1)
   require('moonrelay').cancel()
   vim.wait(110)
@@ -96,9 +104,10 @@ if vim.env.RELAY_PHASE=='send' then
   if not stop_at_gemini then
     submit('继续追问-Q3');done('agy','GEMINI_FOLLOWUP');transcript_check(6)
     preview('/codex 实现方案',3)
+    assert(buffer(0):find('新增记录') and not buffer(0):find('CODEX_STARTED'))
     require('moonrelay').confirm()
     done('codex','CODEX_RETURNED')
-    assert(H.active.key==key and H.active.main.last=='实现方案' and H.active.main.id~=original)
+    assert(H.active.key==key and H.active.main.last=='实现方案' and H.active.main.id==original)
     transcript_check(8)
   end
   checkpoint(key)
@@ -108,10 +117,81 @@ else
   for _,row in ipairs(H.all) do if row.key==key then s=row end end
   assert(s,'saved session missing')
   H.enter(s)
-  if stop_at_gemini then done('agy','GEMINI_REVIEW') else done('codex','CODEX_RETURNED') end
+  local verify=vim.env.RELAY_PHASE=='verify'
+  if stop_at_gemini then
+    if verify then done('codex','CODEX_RETURNED') else done('agy','GEMINI_REVIEW') end
+  else
+    if verify then done('agy','GEMINI_RETURNED') else done('codex','CODEX_RETURNED') end
+  end
   wait('prior segment',function() return transcript():find('CODEX_STARTED',1,true) end)
-  transcript_check(stop_at_gemini and 4 or 8)
-  assert(#prompts()==(stop_at_gemini and 2 or 4) and H.active.key==key and not H.active.main.busy)
+  if verify then
+    assert(#prompts()==(stop_at_gemini and 3 or 5))
+    if not stop_at_gemini then transcript_check(10)
+    else
+      transcript_check(4)
+      assert(transcript():find('新对话-Q5',1,true))
+    end
+  else
+    local count=stop_at_gemini and 2 or 4
+    transcript_check(stop_at_gemini and 4 or 8)
+    local cmd=stop_at_gemini and '/codex 新对话-Q5' or '/gemini 再审-Q5'
+    local old_link=s.link
+    local continuity=require('mooncontinuity')
+    local wrong=vim.deepcopy(s.return_to)
+    wrong.profile=string.rep('0',64)
+    local fake={root=s.root,key=s.key,return_to=wrong}
+    assert(not continuity.delta(fake,wrong.engine,{{seq=wrong.seen},{seq=wrong.seen+1}}))
+    assert(not continuity.delta(s,wrong.engine,{{seq=wrong.seen},{seq=wrong.seen+2}}))
+    preview(cmd,count)
+    local profile=stop_at_gemini and 'CODEX_HOME' or 'XDG_CONFIG_HOME'
+    local home=vim.env[profile]
+    vim.env[profile]=root..'/another-profile'
+    require('moonrelay').confirm()
+    vim.env[profile]=home
+    assert(H.active==s and #prompts()==count and draft()==cmd,'unexpected send after profile change')
+    local function reject(reason)
+      vim.fn.writefile({reason},root..'/fail')
+      preview(cmd,count)
+      assert(buffer(0):find('新增记录') and not buffer(0):find('CODEX_STARTED'))
+      require('moonrelay').confirm()
+      wait('rollback '..reason,function() return H.active==s and not H.busy(s) end)
+      vim.fn.delete(root..'/fail')
+      assert(draft()==cmd and #prompts()==count and H.active.link==old_link)
+      transcript_check(stop_at_gemini and 4 or 8)
+    end
+    -- Neither a changed history nor a rejected turn may lose the original chat.
+    reject('user')
+    if stop_at_gemini then
+      assert(s.return_to.account and #s.return_to.account==64)
+      assert(not table.concat(vim.fn.readfile(vim.fn.stdpath('state')..'/relays/'..s.link..'.json')):find('example.invalid',1,true))
+      reject('id');reject('cwd');reject('account')
+    end
+    reject('send')
+    if stop_at_gemini then
+      preview(cmd,count)
+      a.nvim_feedkeys('N','xt',false)
+      wait('new session shortcut',function()
+        return vim.bo.filetype=='moonpreview' and buffer(0):find('CODEX_STARTED')
+      end)
+      assert(#prompts()==count)
+      require('moonrelay').cancel()
+      assert(draft()==cmd)
+      preview('/codex --new 新对话-Q5',count)
+      assert(not buffer(0):find('新增记录') and buffer(0):find('CODEX_STARTED'))
+      require('moonrelay').confirm()
+      done('codex','CODEX_RETURNED')
+      transcript_check(4)
+    else
+      preview(cmd,count)
+      assert(buffer(0):find('新增记录') and not buffer(0):find('GEMINI_FOLLOWUP'))
+      require('moonrelay').confirm()
+      done('agy','GEMINI_RETURNED')
+      transcript_check(10)
+    end
+    checkpoint(key)
+    assert(not vim.uv.fs_stat(vim.fn.stdpath('state')..'/relays/'..old_link..'.json'))
+  end
+  assert(H.active.key==key and not H.busy(H.active))
 end
 assert(not transcript():find('PREVIEW_EDIT_ONLY',1,true),'handoff prompt leaked on screen')
 print('PASS '..vim.env.RELAY_PHASE)

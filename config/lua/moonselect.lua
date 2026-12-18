@@ -27,7 +27,8 @@ local function reference()
     label=(path=='' and '未命名文件' or path)..' · L'..first
     if first~=last then label=label..'–L'..last end
     language=vim.bo[buf].filetype
-  elseif vim.bo[buf].filetype=='diff' then label='本轮差异';language='diff'
+  elseif vim.bo[buf].filetype=='diff' then label='代码差异';language='diff'
+  elseif vim.bo[buf].buftype=='terminal' then label='终端输出';language='text'
   else return end
   local text=table.concat(fn.getregion(start,finish,{type=mode}),'\n')
   if not text:find('%S') then return end

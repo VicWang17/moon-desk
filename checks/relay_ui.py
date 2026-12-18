@@ -97,7 +97,7 @@ def run(end):
                        'local ok,err=xpcall(function() dofile(vim.env.RELAY_ROOT.."/drive.lua") '
                        'end,debug.traceback); if not ok then print(err); vim.cmd("cq") '
                        'else vim.cmd("qa!") end end)']
-        for phase in ("send","reload"):
+        for phase in ("send","reload","verify"):
             p=subprocess.run(args,cwd=project,env=dict(env,RELAY_PHASE=phase),
                              stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              text=True,timeout=22)
@@ -108,14 +108,24 @@ def run(end):
             assert not [r for r in events if r["event"] in ("unknown","error")],events
             prompts=[r for r in events if r["event"]=="prompt"]
             order=["codex","agy"] if end=="agy" else ["codex","agy","agy","codex"]
+            if phase!="send":
+                order.append("codex" if end=="agy" else "agy")
             assert [r["engine"] for r in prompts]==order,prompts
             a,b=prompts[:2]
             assert "CODEX_STARTED" in b["text"] and "帮我review" in b["text"] and "PREVIEW_EDIT_ONLY" in b["text"],b
             if end=="codex":
-                c,d=prompts[2:]
+                c,d=prompts[2:4]
                 assert c["text"]=="继续追问-Q3",c
                 assert "GEMINI_FOLLOWUP" in d["text"] and "实现方案" in d["text"] and "PREVIEW_EDIT_ONLY" not in d["text"],d
-                assert len({a["sid"],b["sid"],d["sid"]})==3 and b["sid"]==c["sid"]
+                assert a["sid"]==d["sid"] and b["sid"]==c["sid"] and a["sid"]!=b["sid"]
+                assert "CODEX_STARTED" not in d["text"] and "原始问题-Q1" not in d["text"]
+                if phase!="send":
+                    e=prompts[4]
+                    assert e["sid"]==b["sid"] and "CODEX_RETURNED" in e["text"]
+                    assert "GEMINI_FOLLOWUP" not in e["text"] and "原始问题-Q1" not in e["text"]
+            elif phase!="send":
+                e=prompts[2]
+                assert e["sid"]!=a["sid"] and "CODEX_STARTED" in e["text"] and "新对话-Q5" in e["text"]
             print("PASS",phase,"·"," → ".join(order),"· real UI, offline mock peers")
 
 

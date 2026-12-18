@@ -76,7 +76,7 @@ function M.start(root, cb)
     if ready or job~=handle then return end
     M.close();finish('Codex 初始化超时，请重试。')
   end,30000)
-  M.call('initialize',{clientInfo={name='moon_ide',title='Moon Desk',version='0.2.0'},capabilities=vim.empty_dict()},function(result,err)
+  M.call('initialize',{clientInfo={name='moon_ide',title='Moon Desk',version='0.3.0'},capabilities={experimentalApi=true}},function(result,err)
     if not result then M.close();return finish(err or 'Codex 初始化失败') end
     send({method='initialized'})
     ready=true

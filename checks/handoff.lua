@@ -4,9 +4,9 @@ local M=dofile(fn.fnamemodify(debug.getinfo(1,'S').source:sub(2),':p:h:h')..'/co
 local tmp=fn.tempname()
 local repo=tmp..'/demo project'
 local question='新的问题：请核实上文。\nAPI_KEY=retain-literal  \n'
-local function build(root,messages,q)
+local function build(root,messages,q,goal)
   local prompt,meta,returned,n=nil,nil,false,0
-  local opts={root=root,source='codex',target='agy',messages=messages,question=q or question}
+  local opts={root=root,source='codex',target='agy',messages=messages,question=q or question,goal=goal}
   M.build(opts,function(p,m)
     assert(returned and not vim.in_fast_event(),'must callback asynchronously on the main loop')
     n=n+1
@@ -56,6 +56,30 @@ local function run()
     '-----BEGIN PRIVATE KEY-----\nnot-for-export'}
   p,m=build(repo,{{kind='user',text=table.concat(credentials,'\n')}},string.rep('新问题',6000))
   assert(m.redacted and m.redactions>=#credentials and not p:find('not.for.export'),p:sub(1,700))
+  local protected={
+    {kind='user',text='最初目标-A：给本地项目增加月亮视图'},
+    {kind='user',text='只改前端-B，不能推送。'},
+    {kind='tool',text='✓ npm run build --token=do-not-share'},
+    {kind='tool',text='× pytest -k do-not-share'},
+    {kind='tool',text='✓ ignored command do-not-share'},
+    {kind='answer',text='✓ npm run lint'},
+  }
+  for i=1,100 do
+    protected[#protected+1]={kind='user',text='中途提问 '..i}
+    protected[#protected+1]={kind='answer',text=string.rep('月亮🌛',1200)}
+  end
+  protected[#protected+1]={kind='user',text='更正-C：保留现有文件，不改字体。'}
+  protected[#protected+1]={kind='answer',text='已确认'}
+  protected[#protected+1]={kind='user',text='最近要求-D，查看 /clear 的含义。'}
+  protected[#protected+1]={kind='answer',text='最近答复-E'}
+  p,m=build(repo,protected,'继续核对。',{objective='验证上限 API_KEY=hidden-goal',status='paused'})
+  assert(contains(p,'paused · 验证上限') and not contains(p,'hidden-goal'))
+  assert(m.truncated and m.omitted>0 and m.messages<=64)
+  for _,term in ipairs({'最初目标-A','只改前端-B','更正-C','最近要求-D','最近答复-E','构建相关工具完成','测试相关工具失败'}) do
+    assert(contains(p,term),term)
+  end
+  for _,term in ipairs({'do-not-share','检查相关工具完成','�','/clear'}) do assert(not contains(p,term),term) end
+  assert(M.redact('x\nAPI_KEY=remove-me')=='x\nAPI_KEY=[REDACTED]')
   git('init','-q','-b','test-branch')
   p,m=build(repo,{})
   assert(m.git and m.branch=='test-branch' and m.commits==0 and m.messages==0,p)
@@ -97,7 +121,7 @@ local function run()
   assert(not contains(p,'�'),'broken UTF-8 boundary')
   p,m=build(tmp..'/no-such-repo',messages)
   assert(not m.git and m.messages==4)
-  print('PASS offline handoff · main loop, attribution, redaction, Git summaries, no hooks/filters, bounded UTF-8')
+  print('PASS offline handoff · priority, redacted status, attribution, Git summaries, no hooks/filters, bounded UTF-8')
 end
 local ok,err=xpcall(run,debug.traceback)
 fn.delete(tmp,'rf')

@@ -1,8 +1,10 @@
--- Each handoff starts a fresh native thread, while the user keeps one Moon conversation.
+-- One Moon conversation owns its current native ID and one inactive return ticket.
 -- The cached part of a relay contains only visible turns. Never cache the assembled
 -- prompt, Git data, approval bodies or tool output in the Moon index.
 local a,fn,uv=vim.api,vim.fn,vim.uv
 local perm=require('moonpermissions')
+local handoff=require('moonhandoff')
+local continuity=require('mooncontinuity')
 local R={}
 local dir=fn.stdpath('state')..'/relays'
 local current
@@ -31,7 +33,7 @@ function R.forget(s)
 end
 local function write(s,input)
   local data=vim.json.encode({key=s.key,root=s.root,engine=s.engine,history=s.earlier,
-    display=s.main.display_inputs,version=1})
+    display=s.main.display_inputs,anchor=s.main.relay_anchor,return_to=s.return_to,version=2})
   local hash=fn.sha256(s.key..input..tostring(uv.hrtime()))
   local file=dir..'/'..hash..'.json'
   uv.fs_mkdir(dir,448)
@@ -55,8 +57,12 @@ function R.restore(s)
     local st=uv.fs_lstat(path)
     assert(st and st.type=='file' and st.uid==uv.getuid() and bit.band(st.mode,63)==0)
     local x=vim.json.decode(table.concat(fn.readfile(path,'b'),'\n'))
-    assert(x.version==1 and x.root==s.root and x.engine==s.engine and x.key==s.key and type(x.display)=='table')
+    assert((x.version==1 or x.version==2) and x.root==s.root and x.engine==s.engine and x.key==s.key and type(x.display)=='table')
     assert(type(x.history)=='table')
+    if x.anchor then assert(type(x.anchor)=='string' and type(x.display[x.anchor])=='string') end
+    for hash,question in pairs(x.display) do
+      assert(type(hash)=='string' and #hash==64 and type(question)=='string')
+    end
     for _,m in ipairs(x.history) do
       assert(type(m.text)=='string' and (m.kind=='user' or m.kind=='answer' or m.kind=='relay'))
     end
@@ -67,25 +73,68 @@ function R.restore(s)
     return
   end
   s.main.display_inputs=data.display;s.earlier=data.history;s.loaded_relay=true
+  s.main.relay_anchor=data.anchor;s.return_to=data.return_to
+end
+-- A permanent fork may include a relay prompt. Copy its display aliases only.
+-- Native bindings and the parent's later turns must never leak into the fork.
+function R.inherit(parent,child)
+  if not child or child==parent or child.link or child.root~=parent.root then return false end
+  local display=parent.main.display_inputs
+  if not display or not next(display) then return true end
+  child.main.display_inputs=vim.deepcopy(display);child.earlier={}
+  if not write(child,'fork') then
+    vim.notify('未能保存接力显示记录，已取消在本机打开分叉。')
+    return false
+  end
+  return true
+end
+-- During native replay, Moon already owns the timeline up to the last handoff.
+-- Only an exact SHA match may move the boundary. Ignore lookalike user text.
+function R.replay(c,raw)
+  if c.relay_anchor and c.relay_anchor==fn.sha256(raw) then
+    c.messages,c.index={},{}
+    c.diff,c.ag_diff=nil,nil
+  end
 end
 function R.transcript(c)
   if c.is_side or not c.session.earlier then return c.messages end
+  if c.session.relay_loading or (c.restoring and c.busy and c.relay_anchor) then return c.session.earlier end
   local out=vim.list_slice(c.session.earlier)
   vim.list_extend(out,c.messages)
   return out
 end
 local function snapshot(c)
-  local items=R.transcript(c)
-  local r={}
-  for i=math.max(1,#items-179),#items do
-    local m=items[i]
+  local all,seq={},0
+  for _,m in ipairs(R.transcript(c)) do
     if m.kind=='user' or m.kind=='answer' or m.kind=='relay' then
-      r[#r+1]={kind=m.kind,engine=m.engine or c.session.engine,text=m.text}
+      seq=math.max(seq+1,tonumber(m.seq) or 0)
+      all[#all+1]={kind=m.kind,engine=m.engine or c.session.engine,text=m.text,seq=seq}
     end
   end
-  return r
+  return all
+end
+-- Bound the local cache separately from the model's byte budget. Keep the
+-- initial instruction and explicit constraints even beyond the visible tail.
+local function retained(messages)
+  local important,out={},{}
+  local first
+  for i,m in ipairs(messages) do
+    if m.kind=='user' then
+      first=first or i
+      if handoff.important(m.text) then important[#important+1]=i end
+    end
+  end
+  local keep={}
+  for i=math.max(1,#important-11),#important do keep[important[i]]=true end
+  for i,m in ipairs(messages) do
+    if i==first or keep[i] or i>#messages-180 then
+      out[#out+1]={kind=m.kind,engine=m.engine,seq=m.seq,text=handoff.redact(m.text)}
+    end
+  end
+  return out
 end
 function R.discard(H,s)
+  if H.release then H.release(s) end
   for _,c in ipairs({s.main,s.side}) do
     require('moonextras').clear(c)
     if c.id then H.backend(c).reset(c) end
@@ -95,26 +144,29 @@ function R.discard(H,s)
   end
   if s.patch and a.nvim_buf_is_valid(s.patch) and #fn.win_findbuf(s.patch)==0 then pcall(a.nvim_buf_delete,s.patch,{force=true}) end
 end
-function R.changed(H,c)
-  local s=c.session
-  if c.is_side or not s.previous then return end
+-- The old chat index remains authoritative until the receiving backend
+-- acknowledges the turn. Never retry an ambiguous send behind the user's back.
+local function rollback(H,s,reason)
   local prev=s.previous
-  if c.id then
-    s.previous=nil
-    H.save(s)
-    vim.schedule(function() R.discard(H,prev) end)
-    return
-  end
-  if c.busy or not c.last_error or s.returning then return end
+  if not prev or s.returning then return end
   s.returning=true
   vim.schedule(function()
     if s.previous~=prev then return end
+    s.main.relay_accepted=nil
     s.previous=nil
     for i,v in ipairs(H.all) do if v==s then H.all[i]=prev;break end end
     if H.active==s then H.enter(prev) else prev.unread=true end
     remove(s.link);R.discard(H,s)
-    H.ui.log(prev.main,'error','转发未完成，已保留原对话与草稿。\n'..tostring(c.last_error))
+    local cmd=s.engine=='codex' and '/codex' or '/gemini'
+    H.ui.log(prev.main,'error',('转发未确认，已保留原对话和草稿。请核实后重试，或用 %s --new 问题 重新预览。\n%s')
+      :format(cmd,handoff.redact(tostring(reason))))
   end)
+end
+function R.changed(H,c)
+  local s=c.session
+  if not c.is_side and s.previous and not c.busy and (c.last_error or c.stopped) then
+    rollback(H,s,c.last_error or '已停止')
+  end
 end
 function R.committed(s)
   -- Do not clear the prior record until the new index entry is durable.
@@ -122,30 +174,78 @@ function R.committed(s)
 end
 function R.dispatch(H,create,c,x)
   local prev=c.session
+  if H.can_relay and not H.can_relay(prev) then return end
+  local extras=require('moonextras')
+  if not blank(prev.side.input) or extras.label(prev.side) or extras.label(c) or prev.side.loading then
+    return vim.notify('侧聊或附件有变化，已保留草稿，请先处理后再接力。')
+  end
   if prev~=H.active or H.busy(prev) or H.pending(prev) or prev.permission~=x.permission
-    or prev.engine~=x.source or a.nvim_buf_get_changedtick(c.input)~=x.tick then
+    or prev.engine~=x.source or a.nvim_buf_get_changedtick(c.input)~=x.tick or not continuity.current(prev)
+    or not x.project or x.project~=continuity.project(prev,x.target) then
     return vim.notify('对话或权限已变化，请重新预览后发送。')
   end
   local s=create(prev.root,x.target,{key=prev.key,title=prev.title,pinned=prev.pinned,named=prev.named})
   s.saved=prev.saved
   s.buffer_key=s.key..'/'..tostring(uv.hrtime())
-  s.earlier=x.messages
-  s.earlier[#s.earlier+1]={kind='relay',engine=x.target,text=H.name(prev.engine)..'  →  '..H.name(x.target)}
-  s.main.display_inputs={[fn.sha256(x.input)]=x.question}
+  s.earlier=retained(x.messages)
+  s.return_to=continuity.ticket(c,x.messages)
+  if s.return_to and x.account then s.return_to.account=x.account end
+  local last=x.messages[#x.messages]
+  s.earlier[#s.earlier+1]={kind='relay',seq=(last and last.seq or 0)+1,engine=x.target,
+    text=H.name(prev.engine)..'  →  '..H.name(x.target)..(x.ticket and ' · 续接' or '')}
+  local target=s.main
+  target.display_inputs=vim.deepcopy(c.display_inputs or {})
+  target.relay_anchor=fn.sha256(x.input)
+  target.display_inputs[target.relay_anchor]=x.question
   if not write(s,x.input) then
     table.remove(H.all,1);return vim.notify('无法保存本机接力记录，未发送。')
   end
   for i,v in ipairs(H.all) do if v==prev then table.remove(H.all,i);break end end
   s.previous=prev;s.old_link=prev.link;s.editor=prev.editor
+  s.diff_notes=vim.deepcopy(prev.diff_notes)
   if prev.panel=='code' then s.panel='code' end
   if not s.named then s.title=H.trim(x.question:match('[^\n]+') or x.question,46);s.named=true end
   H.enter(s)
-  if s~=H.active or s.permission~=x.permission or not perm.guard(H,s.main) then
-    s.main.last_error='项目权限或路径已变化。';R.changed(H,s.main);return
+  s.relay_pending=true
+  local function ready()
+    return s.previous==prev and not s.returning and H.active==s and not H.pending(s)
+      and s.permission==x.permission and perm.guard(H,target) and continuity.current(prev)
+      and x.project==continuity.project(s,x.target)
   end
-  H.ui.focus(s.main)
-  H.backend(s.main).start(s.main,x.input,{},x.question)
-  H.changed(s.main);H.save(s)
+  if not ready() then return rollback(H,s,'项目权限或路径已变化。') end
+  H.ui.focus(target)
+  local backend=H.backend(target)
+  local function send()
+    target.relay_accepted=function()
+      if s.returning or s.previous~=prev or not target.id then return end
+      target.relay_accepted=nil
+      s.relay_pending,s.previous=nil,nil
+      target.resume_id=target.id
+      target.was_busy=target.busy
+      H.save(s)
+      vim.schedule(function() R.discard(H,prev) end)
+    end
+    backend.start(target,x.input,{},x.question)
+    H.changed(target)
+  end
+  if not x.ticket then return send() end
+  s.relay_loading=true
+  backend.resume(target,x.ticket.id,function(err)
+    if err or target.busy or not ready() or not continuity.matches(s,x.ticket) then
+      return rollback(H,s,err or '会话身份、最近消息或权限未通过核验。未向该会话发送新问题。')
+    end
+    local function resume(account)
+      if not ready() or not continuity.matches(s,x.ticket) or x.ticket.account~=account then
+        return rollback(H,s,'无法确认接力账号或原会话。')
+      end
+      -- Historical turns just replayed are already in the global timeline.
+      target.messages,target.index={},{}
+      target.diff,target.ag_diff=nil,nil
+      s.relay_loading=nil
+      send()
+    end
+    if x.ticket.account then continuity.codex_account(s,resume) else resume() end
+  end)
 end
 local function close()
   local x=current;current=nil
@@ -159,6 +259,13 @@ function R.confirm()
   local x=current
   if not x or not valid(x.win) or a.nvim_get_current_win()~=x.win then return end
   x.input=table.concat(a.nvim_buf_get_lines(x.buf,0,-1,false),'\n')
+  if x.input~=x.original then
+    local clean=handoff.redact(x.input)
+    if clean~=x.input then
+      a.nvim_buf_set_lines(x.buf,0,-1,false,vim.split(clean,'\n',{plain=true}))
+      return vim.notify('已遮盖编辑时增加的疑似敏感值，请核对后再次发送。')
+    end
+  end
   local marker='\n\nUSER\n'
   local at=x.input:find(marker,1,true)
   if at then
@@ -171,6 +278,7 @@ function R.confirm()
   if vim.trim(x.input)=='' then return vim.notify('转发内容为空。') end
   close()
   local H=x.H
+  if H.can_relay and not H.can_relay(x.c.session) then return end
   if H.busy(x.c.session) or H.pending(x.c.session) or not H.current(x.c) or H.active.permission~=x.permission or x.tick~=a.nvim_buf_get_changedtick(x.c.input)
     or not perm.guard(H,x.c) then return vim.notify('对话或权限已变化，未转发。') end
   H.start(x.c,x.input,{},x)
@@ -185,10 +293,10 @@ local function preview(x,prompt,meta)
   a.nvim_buf_set_lines(b,0,-1,false,vim.split(prompt,'\n',{plain=true}))
   local w=math.max(20,math.min(vim.o.columns-6,98))
   local h=math.max(5,math.min(vim.o.lines-7,28))
-  local counts=('  %d 条消息 · %d 次提交'):format(meta.messages or 0,meta.commits or 0)
+  local counts=('  %s · %d 条消息 · %d 次提交'):format(x.ticket and '续接' or '新会话',meta.messages or 0,meta.commits or 0)
   local warnings=(meta.truncated and ' · 已截短' or '')..(meta.redacted and ' · 已遮盖敏感值' or '')
   local title=' '..H.name(x.source)..'  →  '..H.name(x.target)..'   /   '..perm.label(x.c.session)..' '
-  local footer=' i 编辑    Esc 取消    回车发送给 '..H.name(x.target)..' '
+  local footer=' i 编辑    Esc 取消    回车发送给 '..H.name(x.target)..(x.ticket and '    N 另开会话' or '')..' '
   vim.cmd.stopinsert()
   local win=a.nvim_open_win(b,true,{relative='editor',style='minimal',width=w,height=h,row=math.max(1,math.floor((vim.o.lines-h-4)/2)),
     col=math.max(0,math.floor((vim.o.columns-w-2)/2)),border='rounded',title={{H.trim(title,w-4),perm.color(x.c.session)}},
@@ -199,6 +307,15 @@ local function preview(x,prompt,meta)
   wo.winhighlight='Normal:MoonInput,NormalFloat:MoonInput,FloatBorder:MoonAuthor'
   wo.winbar='%#MoonDimBar#'..H.trim(counts..warnings,math.max(0,w-29))..'%=%@v:lua.MoonRelayCancel@ 取消  %T%#MoonGoldBar#%@v:lua.MoonRelaySend@ 发送给 '..H.name(x.target)..'  %T'
   local function map(k,cb) vim.keymap.set('n',k,cb,{buffer=b,nowait=true,silent=true}) end
+  if x.ticket then
+    map('N',function()
+      if table.concat(a.nvim_buf_get_lines(b,0,-1,false),'\n')~=x.original then
+        return vim.notify('当前预览已编辑。请取消后用 --new 重新预览，避免丢失修改。')
+      end
+      close()
+      R.request(H,x.c,x.target=='agy' and 'gemini' or 'codex','--new '..x.question)
+    end)
+  end
   map('<Esc>',R.cancel);map('q',R.cancel);map('<C-c>',R.cancel);map('<CR>',R.confirm)
   for _,key in ipairs({'<F10>','<C-e>','<C-s>','<C-k>','<C-g>','<C-b>','<C-p>','<F6>','<F7>'}) do
     vim.keymap.set({'n','i'},key,'<Nop>',{buffer=b,silent=true})
@@ -216,6 +333,9 @@ function R.request(H,c,cmd,question)
   if c.is_side then return vim.notify('请在主对话中转发，侧聊不会带入主对话。') end
   local target=cmd=='codex' and 'codex' or 'agy'
   if target==s.engine then return vim.notify('当前已经是 '..H.name(target)..'，直接提问即可。未发送。') end
+  if H.can_relay and not H.can_relay(s) then return end
+  local fresh=question=='--new' or (question or ''):match('^%-%-new%s')
+  if fresh then question=question:sub(6):gsub('^%s+','') end
   if vim.trim(question or '')=='' then return vim.notify('请在 /'..cmd..' 后面写下要交给 '..H.name(target)..' 的问题。') end
   if c.building or current then return vim.notify('正在准备转发预览。') end
   if H.busy(s) or H.pending(s) or c.loading or s.side.loading or s.reviewing then
@@ -225,16 +345,25 @@ function R.request(H,c,cmd,question)
   if require('moonextras').label(c) then return vim.notify('接力只转发文字。请先用 /attachments 移除附件。') end
   if not perm.guard(H,c) then return end
   local x={H=H,c=c,source=s.engine,target=target,permission=s.permission,tick=a.nvim_buf_get_changedtick(c.input),
-    root=s.root,question=question,messages=snapshot(c)}
+    root=s.root,project=continuity.project(s,target),question=handoff.redact(question),messages=snapshot(c)}
+  local delta
+  if not fresh then x.ticket,delta=continuity.delta(s,target,x.messages) end
   c.building=true
-  require('moonhandoff').build({source=x.source,target=target,root=x.root,question=question,messages=x.messages},function(prompt,meta)
+  local function show(prompt,meta)
     c.building=nil
     if not prompt then return vim.notify('无法生成转发预览，未发送。') end
     if not H.current(c) or not valid(c.prompt) or x.tick~=a.nvim_buf_get_changedtick(c.input) or s.engine~=x.source
       or s.permission~=x.permission or H.busy(s) or H.pending(s) or vim.bo.filetype=='moonpicker' then
       return vim.notify('对话已变化，原草稿保留，请重新预览。')
     end
-    preview(x,prompt,meta or {})
-  end)
+    if x.question~=question then meta.redacted=true end
+    preview(x,prompt,meta)
+  end
+  local function build(account)
+    x.account=account
+    handoff.build({source=x.source,target=target,root=x.root,question=x.question,
+      messages=delta or x.messages,delta=delta~=nil,tools=c.messages,goal=c.goal},show)
+  end
+  if s.engine=='codex' and c.id then continuity.codex_account(s,build) else build() end
 end
 return R

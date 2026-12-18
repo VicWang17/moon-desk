@@ -66,7 +66,9 @@ for line in sys.stdin:
             note(sid,'agent_message_chunk',content=dict(type='text',text='confirmed'))
             emit(id=rid,result=dict(stopReason='end_turn'))
             continue
-        if state['side']:
+        if prompt=='independent review':
+            assert not state['side'] and state['mode']=='plan' and flag=='--cli_log_file=/dev/null'
+        elif state['side']:
             assert state['mode']=='plan' and 'pending' in prompt and 'side check' in prompt
         else:
             assert p['prompt'][1]==dict(type='image',mimeType='image/png',data='YWJj')

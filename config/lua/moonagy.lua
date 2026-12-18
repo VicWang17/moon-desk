@@ -134,6 +134,7 @@ local function flush_user(c)
   if not pending then return end
   c.ag_user=nil
   local raw=table.concat(pending)
+  if c.relay_anchor then require('moonrelay').replay(c,raw) end
   local shown=c.display_inputs and c.display_inputs[vim.fn.sha256(raw)] or raw
   change(c,'user',shown,pending.id)
 end
@@ -444,7 +445,9 @@ local function ensure(c,done)
     local saved=c.ag_keep and c.ag_keep.id==id and c.ag_keep
     if id and (s.owners[id] or s.loading[id]) then return done('该会话已在其他标签页中打开') end
     local main=c.session.main
-    local from=c.is_side and (main.id or main.resume_id)
+    -- A review always starts a separate read-only session. In particular,
+    -- never present a Codex thread ID to Antigravity as a fork source.
+    local from=c.is_side and not c.is_review and (main.id or main.resume_id)
     local params={cwd=root(c),mcpServers={}}
     local method='session/new'
     if id then
@@ -455,6 +458,11 @@ local function ensure(c,done)
       method='session/fork';params.sessionId=from
     end
     local function accept(r,err)
+      if r and ((id and r.sessionId and r.sessionId~=id)
+          or (r.cwd and (type(r.cwd)~='string' or vim.uv.fs_realpath(r.cwd)~=root(c)))) then
+        r,err=nil,'Gemini 返回的会话或工作目录不匹配，已取消请求。'
+        c.messages,c.index,c.ag_user={},{},nil
+      end
       if id then
         s.loading[id]=nil;c.ag_replay=nil
         if r then flush_user(c) else c.ag_user=nil end
@@ -469,7 +477,7 @@ local function ensure(c,done)
         return done(err or '无法建立 Antigravity 会话')
       end
       local sid=r.sessionId or id
-      if not sid then return done('Antigravity 未返回会话 ID') end
+      if type(sid)~='string' or sid=='' or s.owners[sid] then return done('Antigravity 会话 ID 缺失或冲突') end
       c.id=sid;c.ag_server=s;s.owners[sid]=c
       c.ag_options,c.ag_mode={},nil
       settings(c,r)
@@ -537,7 +545,7 @@ function A.start(c,q,images,display_q)
   local parts,shown=image_blocks(images)
   if not parts then return fail(c,shown) end
   if c.last~='' then shown[#shown+1]=c.last end
-  if c.is_side and not c.ag_side_started then q=side_prompt(c.session.main,q) end
+  if c.is_side and not c.is_review and not c.ag_side_started then q=side_prompt(c.session.main,q) end
   if q~='' then table.insert(parts,1,{type='text',text=q}) end
   turn=turn+1
   c.busy,c.turn,c.ag_last,c.ag_diff,c.diff=true,turn,nil,nil,nil
@@ -551,9 +559,12 @@ function A.start(c,q,images,display_q)
       if c.id~=id then return end
       c.ag_running,c.ag_cancel=nil,nil
       if not r then return fail(c,e) end
+      if c.relay_accepted and (not r.stopReason or r.stopReason=='end_turn') then c.relay_accepted() end
       c.busy,c.turn,c.ag_side_started=false,nil,true
-      if r.stopReason=='cancelled' then change(c,'info','已停止')
-      elseif r.stopReason and r.stopReason~='end_turn' then change(c,'info','停止原因 '..r.stopReason) end
+      if r.stopReason=='cancelled' then c.stopped=true;change(c,'info','已停止')
+      elseif r.stopReason and r.stopReason~='end_turn' then
+        c.last_error='停止原因 '..r.stopReason;change(c,'info',c.last_error)
+      end
       repaint(c)
       vim.schedule(function() vim.cmd('silent! checktime') end)
       if not checked or os.time()-checked>=30 then A.refresh() end

@@ -55,7 +55,7 @@ def chat(t, blocks):
     text = "".join(b["text"] for b in blocks if b["type"] == "text")
     record("prompt", sid=sid, text=text)
     if engine == "agy":
-        answer = "GEMINI_FOLLOWUP" if t["turns"] else "GEMINI_REVIEW"
+        answer = "GEMINI_RETURNED" if "再审-Q5" in text else "GEMINI_FOLLOWUP" if t["turns"] else "GEMINI_REVIEW"
     else:
         answer = "CODEX_STARTED" if text == "原始问题-Q1" else "CODEX_RETURNED"
     turn = dict(id=str(uuid.uuid4()), status="completed", items=[
@@ -73,8 +73,18 @@ def handle(m):
         return
     record("request", method=method)
     result = {}
+    flag = root / "fail"
+    fault = flag.read_text().strip() if flag.is_file() else ""
+    if method in ("turn/start", "session/prompt") and fault == "send":
+        record("rejected", method=method)
+        write(id=reqid, error=dict(code=-32602, message="Offline refusal"))
+        return
     if method == "initialize":
         result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
+    elif method == "account/read":
+        assert p["refreshToken"] is False
+        email = ("switched" if fault == "account" else "regular") + "@example.invalid"
+        result = dict(account=dict(type="chatgpt", email=email, workspaceName="Mock"))
     elif method == "account/rateLimits/read":
         result = dict(rateLimits=dict(limitId="codex", primary=dict(usedPercent=6, windowDurationMins=300)))
     elif method == "model/list":
@@ -83,6 +93,13 @@ def handle(m):
                                  supportedReasoningEfforts=[dict(reasoningEffort="medium")])])
     elif method in ("thread/start", "thread/resume", "thread/read"):
         t = fresh(p["cwd"]) if method == "thread/start" else read(p["threadId"])
+        if method == "thread/resume":
+            if fault == "user":
+                t["turns"][-1]["items"][0]["content"][0]["text"] = "unrelated thread"
+            elif fault == "cwd":
+                t["cwd"] = str(root)
+            elif fault == "id":
+                t["id"] = str(uuid.uuid4())
         assert p.get("sandbox", "workspace-write") == "workspace-write", p
         result = dict(thread=t, model="codex-test", reasoningEffort="medium", approvalPolicy="on-request",
                       sandbox=dict(type="workspaceWrite", networkAccess=False), approvalsReviewer="user")
@@ -101,6 +118,8 @@ def handle(m):
     elif method in ("session/new", "session/load", "session/resume"):
         t = fresh(p["cwd"]) if method == "session/new" else read(p["sessionId"])
         if method == "session/load":
+            if fault == "user":
+                t["turns"][-1]["items"][0]["content"][0]["text"] = "unrelated thread"
             for turn in t["turns"]:
                 update(t["id"], "user", turn["items"][0]["content"][0]["text"])
                 update(t["id"], "agent", turn["items"][1]["text"])

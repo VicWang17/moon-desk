@@ -17,7 +17,7 @@ offline() {
     LANG=en_US.UTF-8 SHELL=/bin/sh TERM=xterm-256color "$@"
 }
 
-for test in handoff codex_quota agy/mock popup_offline delete_ui; do
+for test in handoff codex_quota codex_features search diff agy/mock popup_offline delete_ui; do
   offline nvim --clean -i NONE -n --headless -l "checks/$test.lua"
 done
 offline python3 checks/permissions_ui.py

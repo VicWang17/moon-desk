@@ -4,6 +4,7 @@ local H={all={},panels={},dirty=false}
 local picker=require('moonpicker')
 local permissions=require('moonpermissions')
 local relay=require('moonrelay')
+local queue=require('moonqueue')
 local engines={codex=require('moonagent'),agy=require('moonagy')}
 local function now() local sec,usec=vim.uv.gettimeofday();return sec*1000+math.floor(usec/1000) end
 local store=vim.fn.stdpath('state')..'/chats'
@@ -21,8 +22,35 @@ function H.icon(e)
   return e=='agy' and '✦' or e=='moon' and '☾' or '▣'
 end
 function H.name(e) return e=='agy' and 'Gemini' or 'Codex' end
-function H.backend(c) return engines[c.session.engine] end
-function H.current(c) return c and c.session==H.active and (not c.is_side or c.session.panel=='side') end
+function H.backend(c) return engines[c.engine or c.session.engine] end
+function H.current(c)
+  return c and c.session==H.active and not c.session.deleted and
+    (not c.is_side or c.session.panel==(c.is_review and 'review' or 'side'))
+end
+function H.release(s)
+  if s.review then require('moonreview').release(s) end
+end
+function H.invalidate_reviews(root,file)
+  for _,s in ipairs(H.all) do
+    if (root and s.root==root) or (file and vim.fs.relpath(s.root,file)) then
+      s.review_revision=(s.review_revision or 0)+1
+      if s.review and not s.review.stale then
+        s.review.stale=true;require('moonreview').render(s.review)
+      end
+    end
+  end
+end
+function H.can_relay(s)
+  if queue.count(s)>0 then
+    vim.notify('还有消息在排队，请先用 /queue 处理。')
+    return false
+  end
+  if s.review and (s.review.busy or next(s.review.selected)) then
+    vim.notify('请先结束审查并处理已选意见。用 /review show 返回。')
+    return false
+  end
+  return not s.deleted
+end
 function H.channels()
   local r={}
   for _,s in ipairs(H.all) do
@@ -35,6 +63,7 @@ local function create(root,engine,x)
   x=x or {}
   local s={root=vim.uv.fs_realpath(root) or root,engine=engine,key=x.key or string.format('%d-%s-%d',vim.fn.getpid(),tostring(vim.uv.hrtime()):gsub('%D',''),seq),
     link=x.link,pinned=x.pinned,archived=x.archived,title=x.title or '新会话',time=x.time or now(),named=x.named,pending={},unread=false}
+  s.branch=type(x.branch)=='string' and x.branch or nil
   for _,k in ipairs({'main','side'}) do
     s[k]={messages={},index={},session=s,is_side=k=='side',resume_id=(k=='main' and x.id or nil)}
   end
@@ -43,6 +72,7 @@ local function create(root,engine,x)
 end
 local function encode(s,id)
   local row={key=s.key,link=s.link,root=s.root,engine=s.engine,time=s.time,title=s.title,named=s.named,id=id,pinned=s.pinned,archived=s.archived}
+  row.branch=s.branch
   return vim.json.encode(row)
 end
 local function still_present(s)
@@ -50,7 +80,7 @@ local function still_present(s)
   return not s.deleted and (not s.saved or vim.uv.fs_lstat(store..'/'..s.key..'.json')~=nil)
 end
 function H.save(s)
-  if s.deleted then return end
+  if s.deleted or s.relay_pending then return end
   local id=s.main.id or s.main.resume_id
   if not id then return end
   local data=encode(s,id)
@@ -70,11 +100,15 @@ function H.sorted(archive)
   end)
   return list
 end
-function H.busy(s) return s.main.busy or s.side.busy end
+function H.busy(s)
+  return s.main.busy or s.main.loading or s.side.busy or s.main.steering or s.relay_pending~=nil or
+    (s.review and s.review.busy) or false
+end
 function H.pending(s) return #s.pending>0 end
 function H.status(s)
   if H.pending(s) then return '◆','MoonWarn' end
   if H.busy(s) then return ({'◐','◓','◑','◒'})[H.tick%4+1],'MoonSky' end
+  if queue.count(s)>0 then return '≡','MoonGoldBar' end
   if s.unread then return '●','MoonReady' end
   if s.main.last_error or s.side.last_error then return '!','MoonWarn' end
   return s.pinned and '★' or ' ','MoonTip'
@@ -115,6 +149,7 @@ function H.changed(c)
   local s=c.session
   if s.deleted then return end
   relay.changed(H,c)
+  if s.relay_pending then H.ui.refresh();return end
   if not c.is_side and c.id and c.id~=c.resume_id then c.resume_id=c.id;H.save(s) end
   if c.was_busy and not c.busy then
     for i=#s.pending,1,-1 do if s.pending[i].c==c then table.remove(s.pending,i) end end
@@ -123,6 +158,7 @@ function H.changed(c)
       H.notify(s,c.last_error and '任务遇到了问题' or '任务已完成')
       H.pulse=true
     end
+    if not c.restoring then queue.completed(H,c) end
     c.restoring=nil
     H.save(s)
   end
@@ -132,10 +168,22 @@ function H.changed(c)
   end
   H.ui.refresh()
 end
+local function branch(s)
+  if vim.fn.executable('git')~=1 then return end
+  local version=(s.git_query or 0)+1
+  s.git_query=version
+  vim.system({'git','-C',s.root,'symbolic-ref','-q','--short','HEAD'},{text=true},vim.schedule_wrap(function(res)
+    if s.deleted or s.git_query~=version or res.code~=0 then return end
+    local name=vim.trim(res.stdout or '')
+    if name~='' and name~=s.branch then s.branch=name;H.save(s);H.ui.refresh() end
+  end))
+end
 function H.enter(s)
   if not s or s.deleted or s.archived or not vim.uv.fs_stat(s.root) then return vim.notify('项目目录不可用') end
   permissions.sync(H,s)
+  queue.schedule(H,s)
   relay.restore(s)
+  if not s.branch then branch(s) end
   if H.active==s then
     s.unread=false;H.ui.refresh()
     if H.pending(s) then H.review(s) else H.ui.focus(s.main) end
@@ -167,13 +215,14 @@ function H.new(engine,root,replace)
     {label=H.icon('agy')..'  Gemini',note='Antigravity',id='agy'},
   },select=function(x) start(x.id) end})
 end
-function H.import(root,engine,id,title)
+function H.import(root,engine,id,title,on_create)
   for _,s in ipairs(H.all) do
     if s.engine==engine and (s.main.id==id or s.main.resume_id==id) then
       s.archived=false;H.save(s);return H.enter(s)
     end
   end
   local s=create(root,engine,{id=id,title=title,named=true})
+  if on_create and on_create(s)==false then table.remove(H.all,1);return end
   H.save(s);H.enter(s)
 end
 function H.history(engine)
@@ -194,9 +243,17 @@ function H.search(text,archive)
   local function filter(term)
     if not term then return end
     local choices={}
+    local needle=vim.fn.tolower(term)
+    local function matches(text) return vim.fn.tolower(text):find(needle,1,true) end
+    local function body(s)
+      for _,m in ipairs(relay.transcript(s.main)) do
+        if (m.kind=='user' or m.kind=='answer') and type(m.text)=='string' and matches(m.text) then return true end
+      end
+    end
     for _,s in ipairs(H.sorted(archive)) do
-      if (s.title..s.root..H.name(s.engine)):lower():find(term:lower(),1,true) then
-        table.insert(choices,{label=H.icon(s.engine)..'  '..s.title,note=vim.fs.basename(s.root),s=s,active=s==H.active})
+      if needle=='' or matches(table.concat({s.title,s.root,H.name(s.engine),s.branch or ''},' ')) or body(s) then
+        local note=vim.fs.basename(s.root)..(s.branch and ' · '..s.branch or '')
+        table.insert(choices,{label=H.icon(s.engine)..'  '..s.title,note=note,s=s,active=s==H.active})
       end
     end
     if #choices==0 then return vim.notify(archive and '还没有归档会话' or '未找到会话') end
@@ -207,7 +264,7 @@ function H.search(text,archive)
       H.enter(x.s)
     end})
   end
-  if text~=nil then filter(text) else vim.ui.input({prompt='搜索项目或会话 › '},filter) end
+  if text~=nil then filter(text) else vim.ui.input({prompt='项目、分支、标题或已载入正文 › '},filter) end
 end
 function H.rename(s,title)
   local function set(name)
@@ -219,6 +276,7 @@ function H.rename(s,title)
 end
 function H.pin(s) s.pinned=not s.pinned;H.save(s);H.ui.refresh() end
 function H.archive(s)
+  if queue.count(s)>0 then return vim.notify('请先用 /queue 处理待发送消息。') end
   if H.busy(s) or H.pending(s) then return vim.notify('请先处理完成或停止这段会话。') end
   s.archived=true;H.save(s)
   if s==H.active then H.enter(H.sorted()[1] or create(s.root,s.engine)) end
@@ -226,6 +284,7 @@ function H.archive(s)
 end
 local function can_delete(s)
   if s.deleted or not vim.tbl_contains(H.all,s) then return false end
+  if queue.count(s)>0 then vim.notify('请先用 /queue 处理待发送消息。');return false end
   if H.busy(s) or H.pending(s) or s.reviewing or s.main.loading or s.side.loading
     or s.main.building or s.previous or s.old_link or relay.previewing(s) then
     vim.notify('会话仍在处理任务、审批或接力，请结束后再删除。')
@@ -311,17 +370,7 @@ function H.options(s)
   },select=function(t) t.action(s) end})
 end
 function H.worktree(s)
-  local res=vim.system({'git','-C',s.root,'rev-parse','--show-toplevel'},{text=true}):wait()
-  if res.code~=0 then return vim.notify('当前项目还没有 Git 仓库，工作树需要已有提交。') end
-  local repo=vim.trim(res.stdout)
-  local name=vim.fs.basename(repo)..'-'..os.date('%m%d-%H%M%S')
-  local dest=vim.fn.stdpath('data')..'/worktrees/'..name
-  if vim.fn.confirm('从当前 HEAD 创建独立工作树？未提交的修改留在原目录。\n'..dest,'&No  取消\n&Yes  创建',1)~=2 then return end
-  vim.fn.mkdir(vim.fs.dirname(dest),'p',448)
-  vim.system({'git','-C',repo,'worktree','add','-b','moon/'..name,dest,'HEAD'},{text=true},vim.schedule_wrap(function(r)
-    if r.code~=0 then return vim.notify(r.stderr) end
-    H.new(s.engine,dest)
-  end))
+  return require('moonworktree').open(H,s)
 end
 function H.setup(root,ui)
   H.ui=ui;H.tick=0;H.focused=true
@@ -338,7 +387,7 @@ function H.setup(root,ui)
   engines.codex.setup(opts); engines.agy.setup(opts)
   a.nvim_create_autocmd({'FocusLost','FocusGained'},{callback=function(e)
     H.focused=e.event=='FocusGained'
-    if H.focused and H.active then permissions.sync(H,H.active) end
+    if H.focused and H.active then permissions.sync(H,H.active);queue.schedule(H,H.active) end
   end})
   H.enter(create(root,'codex'))
 end
@@ -352,11 +401,14 @@ function H.start(c,q,images,handoff)
     if not permissions.guard(H,c) then c.send_after=nil;return end
     if handoff then return relay.dispatch(H,create,c,handoff) end
     if c.send_after then c.send_after() end
+    if not c.is_side then branch(s) end
     if not c.is_side and not s.named then
       local title=q:gsub('^%s+',''):match('[^\n]+') or '图片提问'
       s.title=H.trim(title,46);s.named=true
     end
     s.time=now()
+    c.stopped=false
+    if not c.is_side then H.invalidate_reviews(s.root) end
     H.backend(c).start(c,q,images)
     H.changed(c);H.save(s)
   end

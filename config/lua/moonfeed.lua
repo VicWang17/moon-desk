@@ -96,7 +96,7 @@ function F.render(c)
     end
     local title=#paths==1 and paths[1] or #paths>1 and (#paths..' 个文件') or '本轮改动'
     line('')
-    line('  '..H.trim(title,math.max(10,a.nvim_win_get_width(c.win)-29))..'   +'..plus..'  −'..minus..'    查看改动 ›','MoonReady',function() H.ui.panel('diff') end)
+    line('  '..H.trim(title,math.max(10,a.nvim_win_get_width(c.win)-29))..'   +'..plus..'  −'..minus..'    查看改动 ›','MoonReady',function() require('moondiff').command(H,c,'turn') end)
   end
   if c.busy then line('');line(c.restoring and '···  恢复对话' or '···  正在处理','MoonTool') end
   local follow=a.nvim_win_get_cursor(c.win)[1]>=a.nvim_buf_line_count(c.buf)-1
@@ -111,6 +111,13 @@ function F.render(c)
 end
 function F.paint(c)
   H.changed(c)
+  if c.is_review then
+    if not c.queued then
+      c.queued=true
+      vim.defer_fn(function() c.queued=false;require('moonreview').render(c) end,55)
+    end
+    return
+  end
   if not H.current(c) or c.queued then return end
   c.queued=true
   vim.defer_fn(function() c.queued=false;F.render(c) end,52)
@@ -120,7 +127,7 @@ function F.log(c,kind,text,id,delta)
   local m=id and c.index[id]
   if m then m.text=delta and m.text..text or text
   else
-    m={kind=kind,text=text,engine=c.session.engine}
+    m={kind=kind,text=text,engine=c.engine or c.session.engine}
     c.messages[#c.messages+1]=m
     if id then c.index[id]=m end
   end

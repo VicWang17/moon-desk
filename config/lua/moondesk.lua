@@ -2,6 +2,8 @@ local a,fn=vim.api,vim.fn
 local H,F,R,E,T,P,Q,G,M= require('moonhub'),require('moonfeed'),require('moonrail'),require('moonextras'),require('moontree'),require('moonpicker'),require('moonquota'),require('moonagy'),require('moonmodels')
 local pulse=require('moonpulse')
 local permissions=require('moonpermissions')
+local queue,review,changes=require('moonqueue'),require('moonreview'),require('moondiff')
+local codexCommands={plan=true,goal=true,review=true,compact=true,skills=true,mcp=true,agents=true,fork=true}
 local D={log=F.log,paint=F.paint}
 local selectopts={}
 local function ok(w) return w and a.nvim_win_is_valid(w) end
@@ -27,7 +29,7 @@ local function header(c)
   local color=e=='agy' and 'MoonBlueBar' or 'MoonGoldBar'
   local src=e=='agy' and G or Q
   local quota=src.label(c) or (src.waiting() and '读取中…' or '暂不可用')
-  local title=H.trim(s.title,math.max(6,math.min(35,w-27-fn.strdisplaywidth(quota))))
+  local title=H.trim(s.title,math.max(6,math.min(35,w-39-fn.strdisplaywidth(quota))))
   local suffix=side and 'Side' or 'Main'
   local agent=button('Engine','  '..H.icon(e)..'  '..H.name(e)..'  ',color)
   local low=false
@@ -39,10 +41,14 @@ local function header(c)
   else
     top=button('Options','  '..title..'  ⌄ ','MoonSoftBar')..'%='
     if H.pending(s) then top=top..button('Approve',' 待确认 ','MoonStop') end
-    if w>=40 and w<64 then
+    if w>=40 and w<70 then
       top=q..'%='
       if H.pending(s) then top=button('Approve',' 待确认 ','MoonStop')..'%=' end
-    elseif w>=64 then top=top..q end
+    elseif w>=70 then top=top..q end
+    if w>=52 or s.review then
+      top=top..button('Review',s.review and (s.review.busy and ' 审查中 ' or ' 审查 • ') or ' 审查 ',
+        s.panel=='review' and 'MoonBlueBar' or 'WinBar')
+    end
     top=top..button('Code',' 代码 ',s.panel=='code' and 'MoonGoldBar' or 'WinBar')
       ..button('Diff',' 改动'..(c.diff and ' • ' or ' '),s.panel=='diff' and 'MoonGoldBar' or 'WinBar')..button('Options',' •••  ')
   end
@@ -76,7 +82,7 @@ local function redraw()
   if not H.active or D.exiting then return end
   local running,pending=0,0
   for _,s in ipairs(H.all) do
-    running=running+(s.main.busy and 1 or 0)+(s.side.busy and 1 or 0)
+    running=running+(s.main.busy and 1 or 0)+(s.side.busy and 1 or 0)+(s.review and s.review.busy and 1 or 0)
     pending=pending+#s.pending
   end
   D.running=running
@@ -90,11 +96,26 @@ local function redraw()
   if ok(D.right) and s.panel=='code' then
     local name=fn.fnamemodify(a.nvim_buf_get_name(a.nvim_win_get_buf(D.right)),':~:.')
     bar(D.right,button('Tree','    ','MoonBlueBar')..'%#WinBar#'..escape(H.trim(name,a.nvim_win_get_width(D.right)-18))..' %m%='..button('Close','  ×  ','MoonGoldBar'))
+  elseif ok(D.right) then
+    local close='%='..button('Close',' × ','MoonGoldBar')
+    if s.panel=='review' and s.review then
+      bar(D.right,button('Review',' Gemini · 只读 ','MoonBlueBar')..(s.review.busy and button('ReviewStop',' 停止 ','MoonStop')
+        or button('ReviewApply',' 加入草稿 ','MoonSoftBar'))..close)
+    elseif s.panel=='diff' then
+      bar(D.right,button('Scopes',' '..H.trim(changes.title(s),math.max(6,a.nvim_win_get_width(D.right)-16))..' ','MoonBlueBar')
+        ..button('DiffMenu',' m 菜单 ','MoonSoftBar')..close)
+    elseif s.panel=='terminal' then
+      bar(D.right,button('Terminal',' 本地终端 ','MoonBlueBar')..button('Focus',' 返回提问 ','MoonSoftBar')..close)
+    end
   end
-  local left=button('RailToggle','  ◧  ','MoonSoftBar')..button('Project',H.trim(vim.fs.basename(s.root),22)..'   ','MoonBlueBar')
+  local left=button('RailToggle',R.shown() and '  ◧  ' or ' ◧ 会话 ','MoonSoftBar')..button('Project',H.trim(vim.fs.basename(s.root),22)..'   ','MoonBlueBar')
+  if queue.count(s)>0 then left=left..button('Queue',(s.paused and ' 暂停 ' or ' 队列 ')..queue.count(s)..' ','MoonGoldBar') end
+  if s.main.plan then left=left..button('Plan',' Plan ','MoonBlueBar') end
+  if type(s.main.goal)=='table' then left=left..button('Goal',' 目标 '..(s.main.goal.status or '')..' ','MoonSoftBar') end
   if running>0 then left=left..'%#MoonBusy#'..({'◐','◓','◑','◒'})[H.tick%4+1]..' '..running..' 运行中  ' end
   if pending>0 then left=left..button('Approve',pending..' 待确认  ','MoonStop') end
-  local right=vim.o.columns>100 and '%#MoonDimBar#⌘ N 新会话    ⌘ J 切换    ⌘ E 提问    ⇧ ↵ 换行    ' or ''
+  local right=vim.o.columns>125 and '%#MoonDimBar#⌘ N 新会话    ⌘ J 切换    ⌘ E 提问    ' or ''
+  if vim.o.columns>=78 then right=right..button('Terminal',' 终端 ','MoonDimBar') end
   local status=left..'%='..right..button('Help',' F1 帮助  ','MoonSoftBar')
   if vim.o.statusline~=status then vim.o.statusline=status end
   vim.cmd('redrawstatus')
@@ -120,14 +141,19 @@ function D.put(c,text)
   if H.current(c) then D.focus(c) end
 end
 function D.stop(c)
-  if c.busy then H.backend(c).stop(c) else vim.cmd.stopinsert() end
+  if c.busy then c.stopped=true;H.backend(c).stop(c) else vim.cmd.stopinsert() end
+end
+local function sessions()
+  if R.shown() then return end
+  if T.window() then T.hide() end
+  D.hidden=false;D.autoHidden=nil
+  R.show()
+  if not R.shown() then return H.search('') end
+  D.resize()
 end
 local function rail()
-  if T.window() then
-    T.hide()
-    if not D.hidden then R.show() end
-  elseif R.shown() then R.hide();D.hidden=true
-  else D.hidden=false;R.show() end
+  if not R.shown() then return sessions() end
+  R.hide();D.hidden=true
   D.resize()
 end
 local function tree()
@@ -172,13 +198,8 @@ function D.resize()
   end
 end
 function D.renderdiff(c)
-  local b=c.session.patch
-  if not valid(b) then return end
   D.diff=c.diff
-  local str=(c.diff and c.diff~='') and c.diff or '这一轮还没有收到文件改动。'
-  vim.bo[b].modifiable=true
-  a.nvim_buf_set_lines(b,0,-1,false,vim.split(str,'\n',{plain=true}))
-  vim.bo[b].modifiable=false
+  changes.render(H,c)
 end
 local function codebuf(s,path)
   if not path and valid(s.editor) then return s.editor end
@@ -199,7 +220,13 @@ end
 function D.panel(kind,path)
   local s=H.active
   local b
-  if kind=='code' then
+  if kind=='review' then
+    if not s.review then return vim.notify('还没有审查结果。使用 /review gemini 发起审查。') end
+    b=review.buffer(H,s);s.unread=false
+  elseif kind=='terminal' then
+    b=require('moonterminal').buffer(H,s.root)
+    if not b then return end
+  elseif kind=='code' then
     b=codebuf(s,path)
     if not b then return end
     if s.panel=='code' and ok(D.right) then
@@ -229,8 +256,10 @@ function D.panel(kind,path)
         if vim.o.columns>=98 then tree() end
         vim.wo[win].number=true;vim.wo[win].cursorline=true
         vim.cmd('checktime '..b)
-      else bar(win,button('Code','  本轮改动  ','MoonBlueBar')..'%='..button('Close','  ×  ','MoonGoldBar')) end
+      elseif kind=='review' then vim.wo[win].wrap=true;vim.wo[win].linebreak=true
+      else vim.wo[win].wrap=false end
       a.nvim_set_current_win(win)
+      if kind=='terminal' then vim.cmd.startinsert() end
     end
   else
     if D.autoHidden and not D.hidden then R.show() end
@@ -238,6 +267,7 @@ function D.panel(kind,path)
     D.focus(s.main)
   end
   D.resize()
+  D.refresh()
 end
 local function toggle(kind) if H.active.panel==kind then D.panel() else D.panel(kind) end end
 function D.open(path) D.panel('code',path) end
@@ -285,10 +315,16 @@ local commands={
   {'permissions','切换并记住项目权限','F10'},
   {'gemini','接力给 Gemini，先预览'},{'codex','接力给 Codex，先预览'},
   {'model','选择模型与推理强度','F5'},{'usage','剩余额度、重置时间','F8'},{'side','打开侧聊或直接提问','⌘ K'},
-  {'new','新建会话','⌘ N'},{'switch','切换会话','⌘ J'},{'search','搜索会话标题或项目'},
+  {'review','Codex 审查 · 加 gemini 开只读侧栏'},{'queue','管理排队消息或追加一句话'},
+  {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
+  {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
+  {'skills','插入技能 · $ + Tab'},{'agents','查看 Codex 子代理'},{'mcp','查看 MCP 工具'},
+  {'compact','压缩 Codex 上下文'},{'terminal','切换项目终端'},
+  {'new','新建会话','⌘ N'},{'switch','切换会话','⌘ J'},{'search','搜索标题、项目、分支或已载入对话'},
+  {'sessions','打开左侧会话列表'},
   {'project','打开其他项目'},{'history','恢复当前项目的历史会话'},
   {'image','添加图片或粘贴截图','⌘ V'},{'attachments','查看或移除附件'},
-  {'code','打开或收起代码','⌘ G'},{'file','附上当前代码文件'},{'diff','查看本轮改动'},
+  {'code','打开或收起代码','⌘ G'},{'file','附上当前代码文件'},{'diff','审阅改动 · menu 选择范围'},
   {'status','查看会话信息'},{'rename','修改会话标题'},{'pin','切换置顶'},
   {'archive','归档当前会话'},{'archived','恢复或删除已归档的会话'},
   {'delete','删除当前会话的 Moon 本地记录'},{'worktree','新建独立 Git 工作树'},
@@ -300,6 +336,14 @@ function D.help()
   local items={}
   for _,p in ipairs({
     {'跨引擎接力 · 预览后发送','/gemini 或 /codex'},
+    {'只读审查 · 空格勾选，a 加入草稿','/review gemini'},
+    {'改动 · m 菜单，c 批注，g 审查','/diff menu'},
+    {'任务期间排队或补充要求','/queue 或 /steer'},
+    {'分叉会话 / 独立工作树','/fork 或 /worktree'},
+    {'计划模式 / 管理目标','/plan 或 /goal'},
+    {'技能、工具、子代理','$ Tab · /mcp · /agents'},
+    {'本地终端 · Ctrl+E 回到提问','/terminal'},
+    {'打开左侧会话列表','/sessions'},
     {'新会话 / 切换会话','⌘ N / ⌘ J'},{'聚焦提问 / 切换左栏','⌘ E / ⌘ B'},{'打开代码 / 查找文件','⌘ G / ⌘ P'},
     {'划选代码或回答，再点浮条','空格 A 或 B'},{'侧聊 · /side 问题','⌘ K'},
     {'文件补全 / 查看命令','@ 或 / 再按 Tab'},{'粘贴图片与文字','⌘ V'},{'发送 / 换行','↵ / ⇧ ↵'},
@@ -379,18 +423,33 @@ end
 function D.command(c,cmd,args)
   local s=c.session
   if cmd=='gemini' or cmd=='codex' then return require('moonrelay').request(H,c,cmd,args) end
+  if cmd=='queue' then
+    if args=='' then return queue.menu(H,s) end
+    return queue.enqueue(H,c,args)
+  end
+  if cmd=='steer' then return queue.steer(H,c,args) end
+  if cmd=='review' then
+    if args=='show' then return D.panel('review') end
+    if args=='gemini' or args:match('^gemini%s') then return review.request(H,c,vim.trim(args:sub(7))) end
+  end
+  if codexCommands[cmd] then return require('mooncodex').command(H,c,cmd,args) end
   if cmd=='new' and c.is_side and args=='' then return reset(c) end
   if cmd=='new' or cmd=='engine' then return engine(c,args)
   elseif cmd=='permissions' or cmd=='permission' or cmd=='approvals' then return permissions.menu(H,c,args)
   elseif cmd=='model' then return model(c).command(c,args)
   elseif cmd=='status' or cmd=='usage' or cmd=='quota' then return D.usage(c,cmd=='status')
   elseif cmd=='switch' then return H.search('')
-  elseif cmd=='search' then return H.search(args~='' and args or nil)
+  elseif cmd=='sessions' then return sessions()
+  elseif cmd=='search' then
+    local query=args:match('^history%s+(.+)$')
+    if query then return require('moonsearch').history(H,query) end
+    return H.search(args~='' and args or nil)
   elseif cmd=='project' then return D.project(args)
   elseif cmd=='resume' or cmd=='history' then return H.history(s.engine)
   elseif cmd=='code' then return toggle('code')
   elseif cmd=='file' then return attach_file(c,args)
-  elseif cmd=='diff' then return toggle('diff')
+  elseif cmd=='diff' then return changes.command(H,c,args)
+  elseif cmd=='terminal' then return toggle('terminal')
   elseif cmd=='hide' then return D.panel()
   elseif cmd=='approve' then return approve()
   elseif cmd=='stop' then return D.stop(c)
@@ -408,6 +467,8 @@ function D.command(c,cmd,args)
 end
 function D.completion(c)
   local text=buftext(c.input)
+  local skill=text:match('^%$([^%s]*)$')
+  if skill then return require('mooncodex').skills(H,c,skill) end
   local prefix=text:match('^/([%w_]*)$')
   if not prefix then return end
   local items={}
@@ -432,7 +493,20 @@ function D.submit(c)
   if cmd=='delete' and q:find('^/delete%s') then
     return vim.notify('请单独输入 /delete 删除当前会话。已保留草稿。')
   end
-  if (cmd=='gemini' or cmd=='codex') and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then return D.command(c,cmd,args) end
+  if cmd and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
+    local s=c.session
+    if cmd=='queue' or cmd=='steer' then
+      if cmd=='queue' and args=='' then clear() end
+      return D.command(c,cmd,args)
+    end
+    if cmd=='gemini' or cmd=='codex' or (cmd=='review' and (args=='gemini' or args:match('^gemini%s'))) then
+      if not c.is_side and (H.busy(s) or queue.count(s)>0) then return queue.follow(H,c,q) end
+      return D.command(c,cmd,args)
+    end
+    if codexCommands[cmd] and not (cmd=='review' and args=='show') and (s.engine~='codex' or c.is_side) then
+      return vim.notify('请在 Codex 主对话使用 /'..cmd..'。审查可用 /review gemini。')
+    end
+  end
   if (cmd=='side' or cmd=='btw') and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
     target=c.session.side
     if args=='' then clear();return D.panel('side') end
@@ -443,7 +517,10 @@ function D.submit(c)
     for _,i in ipairs(commands) do known[i[1]]=true end
     if known[cmd] and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then clear();return D.command(c,cmd,args) end
   end
-  if target.busy or target.loading then return vim.notify('这段对话还在处理，草稿已保留。') end
+  if not target.is_side and (target.busy or queue.count(target.session)>0) and q~='' then return queue.follow(H,c,q) end
+  if target.busy or target.loading or (not target.is_side and (target.session.relay_pending or target.steering)) then
+    return vim.notify('这段对话还在处理，草稿已保留。')
+  end
   if not permissions.guard(H,target) then return end
   local text,images,err=E.prepare(c,q)
   if err then return vim.notify(err) end
@@ -464,6 +541,15 @@ local function bindings()
   -- Neovim dispatches a right click to the focused buffer, even over the rail.
   vim.keymap.set({'n','i'},'<RightMouse>',function()
     local p=fn.getmousepos()
+    if p.winid==D.right and H.active.panel=='diff' then
+      local s=H.active
+      vim.schedule(function()
+        if H.active==s and s.panel=='diff' and ok(D.right) then
+          vim.cmd.stopinsert();a.nvim_set_current_win(D.right);changes.act(H,s,'m',p.line)
+        end
+      end)
+      return '<Ignore>'
+    end
     local row=p.winid==R.win and R.rows and R.rows[p.line]
     if not row or not row.s then return '<RightMouse>' end
     vim.schedule(function() vim.cmd.stopinsert();H.options(row.s) end)
@@ -478,6 +564,23 @@ local function bindings()
     buttonfn('Attachment'..suffix,function() E.manage(chan()) end)
   end
   local buttons={
+    Review=function()
+      local s=H.active
+      if s.review then return toggle('review') end
+      review.request(H,s.main,'')
+    end,
+    ReviewApply=function() review.apply(H,H.active) end,
+    ReviewStop=function() if H.active.review then D.stop(H.active.review) end end,
+    Scopes=function() changes.command(H,H.active.main,'menu') end,
+    DiffMenu=function()
+      if H.active.panel=='diff' and ok(D.right) then
+        vim.cmd.stopinsert();a.nvim_set_current_win(D.right);changes.act(H,H.active,'m',fn.line('.'))
+      end
+    end,
+    Queue=function() queue.menu(H,H.active) end,
+    Plan=function() D.command(H.active.main,'plan','off') end,
+    Goal=function() D.command(H.active.main,'goal','status') end,
+    Terminal=function() toggle('terminal') end,Focus=function() D.focus(H.active.main) end,
     New=function() H.new() end,Engine=function() H.new(nil,nil,true) end,
     Permissions=function() permissions.menu(H,H.active.main) end,
     Options=function() H.options(H.active) end,Project=function() D.project() end,
@@ -511,7 +614,9 @@ function D.setup(root,file)
   H.setup(root,D)
   if file and file~='' then D.open(file) end
   a.nvim_create_autocmd('VimResized',{callback=function() vim.schedule(D.resize) end})
-  a.nvim_create_autocmd('BufWritePost',{callback=D.refresh})
+  a.nvim_create_autocmd('BufWritePost',{callback=function(args)
+    H.invalidate_reviews(nil,a.nvim_buf_get_name(args.buf));D.refresh()
+  end})
   a.nvim_create_autocmd('BufEnter',{callback=function()
     if D.exiting or not ok(D.right) or H.active.panel~='code' or a.nvim_get_current_win()~=D.right or vim.bo.buftype~='' then return end
     H.active.editor=a.nvim_get_current_buf();D.refresh()

@@ -2,6 +2,7 @@
 local rpc=require('moonrpc')
 local models=require('moonmodels')
 local quota=require('moonquota')
+local desktop=require('mooncodex')
 local A={}
 local opt,root,log,paint
 -- Thread requests use sandbox names. Per-turn overrides use structured policies.
@@ -21,11 +22,18 @@ local function confirmed(c,r)
   local sandbox=r.sandbox or r.sandboxPolicy
   return policy and sandbox and sandbox.type==policy.turn.type and r.approvalPolicy==policy.approval
     and (mode(c)~='default' or r.approvalsReviewer=='user')
-    and (mode(c)~='readonly' or sandbox.networkAccess==false)
+    and (mode(c)=='full' or sandbox.networkAccess==false)
 end
 local function threadparams(c)
   local p=policies[mode(c)]
   return {cwd=c.session.root,sandbox=p.sandbox,approvalPolicy=p.approval,approvalsReviewer='user'}
+end
+local function matches_root(c,r)
+  local expected=vim.uv.fs_realpath(c.session.root)
+  local function same(path)
+    return path==nil or (expected and type(path)=='string' and vim.uv.fs_realpath(path)==expected)
+  end
+  return same(r.cwd) and same(r.thread and r.thread.cwd)
 end
 -- Rejoining a loaded thread ignores sandbox overrides. Release its subscription
 -- first and wait for the acknowledgement before resuming the same ID.
@@ -44,17 +52,18 @@ end
 local function find(id)
   if not id then return end
   for _,c in ipairs(opt.channels()) do
-    if c.session.engine=='codex' and c.id==id then return c end
+    if (c.engine or c.session.engine)=='codex' and c.id==id then return c end
   end
 end
 local function finish(c)
   c.busy,c.turn,c._awaiting,c._resuming=false,nil,nil,nil
   c._changes,c._cancel,c._interrupting=nil,nil,nil
+  c._operation=nil
 end
 local function fail(c,err)
   finish(c)
-  c.last_error=err
-  log(c,'error',tostring(err or '请求未完成'))
+  c.last_error=err or '请求未完成'
+  log(c,'error',tostring(c.last_error))
   paint(c)
 end
 local function one(s)
@@ -76,7 +85,8 @@ local function item(c,i,done)
     log(c,'tool',(done and '改动  ' or '拟改  ')..table.concat(files,', '),i.id)
   elseif i.type=='mcpToolCall' then
     log(c,'tool',i.server..' / '..i.tool..'  '..(i.status or ''),i.id)
-  elseif i.type=='plan' and i.text then log(c,'answer',i.text,i.id) end
+  elseif i.type=='plan' and i.text then log(c,'answer',i.text,i.id)
+  else desktop.item(c,i,done,log) end
 end
 local function event(method,p)
   if method:match('^account/') then return quota.event(method,p) end
@@ -85,7 +95,7 @@ local function event(method,p)
   if method=='serverRequest/resolved' then
     if c._awaiting then c._awaiting[p.requestId]=nil end
   elseif method=='thread/settings/updated' and p.threadSettings then
-    if not confirmed(c,p.threadSettings) then
+    if not confirmed(c,p.threadSettings) or not matches_root(c,p.threadSettings) then
       c._permission=nil
       log(c,'error',permission_error)
       if c.busy then A.stop(c) end
@@ -98,6 +108,8 @@ local function event(method,p)
     c.rerouted=p.toModel
     log(c,'info','本轮 Codex 改用 '..p.toModel)
   elseif method=='thread/tokenUsage/updated' then c.usage=p.tokenUsage
+  elseif method=='thread/goal/updated' or method=='thread/goal/cleared' or method=='turn/plan/updated' then
+    desktop.event(c,method,p,log)
   elseif method=='turn/started' then
     c.busy=true; c.turn=p.turn.id; paint(c)
     if c._cancel then A.stop(c) end
@@ -110,7 +122,7 @@ local function event(method,p)
     if c.turn and c.turn~=p.turn.id then return end
     finish(c)
     if p.turn.status=='failed' then fail(c,(p.turn.error or {}).message or '任务失败')
-    elseif p.turn.status=='interrupted' then log(c,'info','已停止')
+    elseif p.turn.status=='interrupted' then c.stopped=true;log(c,'info','已停止')
     end
     paint(c)
     if not c.is_side then
@@ -130,7 +142,7 @@ end
 local function request(method,p,reply,id)
   local c=find(p.threadId)
   local function valid()
-    return c and c.id==p.threadId and c.busy and not c._cancel and (not p.turnId or not c.turn or c.turn==p.turnId)
+    return c and c.id==p.threadId and c.busy and not c._cancel and (not p.turnId or c.turn==p.turnId)
   end
   local function ask(label,fn)
     c._awaiting=c._awaiting or {}
@@ -190,7 +202,7 @@ function A.setup(o)
   rpc.on_request=request; rpc.on_event=event
   rpc.on_exit=function(msg)
     for _,c in ipairs(o.channels()) do
-      if c.session.engine=='codex' and c.id then
+      if (c.engine or c.session.engine)=='codex' and c.id then
         if not c.is_side then c.resume_id=c.id end
         c.id,c._awaiting,c._permission=nil,nil,nil
         if c.busy then fail(c,msg) else paint(c) end
@@ -202,6 +214,8 @@ function A.setup(o)
 end
 local function clear(c)
   finish(c)
+  c.stopped=nil
+  c.plan,c.goal,c.agents,c._skills=nil,nil,nil,nil
   c._permission,c._detaching,c._rebind=nil,nil,nil
   c.id,c.resume_id,c.model,c.diff,c.last_error=nil,nil,nil,nil,nil
   c.messages={}; c.index={}
@@ -216,7 +230,7 @@ function A.reset(c)
 end
 local function run(c,q,images)
   if c._cancel then
-    finish(c);log(c,'info','已停止');paint(c)
+    c.stopped=true;finish(c);log(c,'info','已停止');paint(c)
     return
   end
   local input={}
@@ -228,9 +242,12 @@ local function run(c,q,images)
   if not policy or c._permission~=mode(c) then return fail(c,permission_error) end
   local params={threadId=c.id,input=input,model=c.turn_options.model,effort=c.turn_options.effort,
     sandboxPolicy=policy.turn,approvalPolicy=policy.approval,approvalsReviewer='user'}
+  local error_text=desktop.decorate(c,params,q)
+  if error_text then return fail(c,error_text) end
   rpc.call('turn/start',params,function(r,e)
     if c.id~=params.threadId then return end
-    if not r then return fail(c,e) end
+    if not r or not r.turn or not r.turn.id then return fail(c,e or 'Codex 未确认本轮请求。') end
+    if c.relay_accepted then c.relay_accepted() end
     c.model=params.model or c.model
     c.actual_effort=params.effort or c.actual_effort
     if c.busy then
@@ -277,7 +294,7 @@ local function branch(side,q,images)
         end
         return fail(side,e)
       end
-      if not confirmed(side,r) then
+      if not confirmed(side,r) or not matches_root(side,r) then
         rpc.call('thread/unsubscribe',{threadId=r.thread.id})
         return fail(side,'Codex 未确认只读沙盒，已取消侧聊。')
       end
@@ -317,6 +334,7 @@ local function displayed(c,raw)
   if type(question)=='string' then return question end
   return raw
 end
+A.displayed=displayed
 function A.start(c,q,images,display_q)
   if c.busy then return end
   if not policies[mode(c)] then return fail(c,permission_error) end
@@ -334,7 +352,7 @@ function A.start(c,q,images,display_q)
     c.display_inputs=c.display_inputs or {}
     c.display_inputs[vim.fn.sha256(q)]=display_q
   end
-  c.busy=true;c.last_error=nil;c.last=display_q or q;c.diff=nil
+  c.busy=true;c.last_error=nil;c.stopped=nil;c.last=display_q or q;c.diff=nil
   log(c,'user',usertext(c.last,images))
   paint(c)
   rpc.start(root,function(err)
@@ -355,7 +373,7 @@ function A.start(c,q,images,display_q)
     local params=threadparams(c);params.model=c.turn_options.model
     rpc.call('thread/start',params,function(r,e)
       if not r then return fail(c,e) end
-      if not confirmed(c,r) then
+      if c.session.deleted or not confirmed(c,r) or not matches_root(c,r) then
         rpc.call('thread/unsubscribe',{threadId=r.thread.id})
         return fail(c,permission_error)
       end
@@ -381,14 +399,19 @@ function A.resume(c,id,cb)
   local function abort(err) fail(c,err);cb(err) end
   local function restore(err)
     if err then return abort(err) end
+    if c._cancel then return abort('已停止恢复对话。') end
     local rebind=c._rebind==id
     local params=threadparams(c);params.threadId=id
     if rebind then params.excludeTurns=true end
     rpc.call('thread/resume',params,function(r,e)
       if not r then return abort(e or '恢复失败') end
-      if r.thread.id~=id or not confirmed(c,r) then
+      if c._cancel then
         rpc.call('thread/unsubscribe',{threadId=r.thread.id})
-        return abort(permission_error)
+        return abort('已停止恢复对话。')
+      end
+      if r.thread.id~=id or not confirmed(c,r) or not matches_root(c,r) then
+        rpc.call('thread/unsubscribe',{threadId=r.thread.id})
+        return abort(not matches_root(c,r) and 'Codex 返回的会话项目不匹配，已取消恢复。' or permission_error)
       end
       if c.id and c.id~=id then
         rpc.call('thread/unsubscribe',{threadId=c.id})
@@ -397,10 +420,17 @@ function A.resume(c,id,cb)
       if rebind then
         finish(c)
         c._rebind,c.last_error=nil,nil
-      else clear(c) end
+      else
+        -- Reconnects must not discard an explicit draft attachment or /plan choice.
+        local reconnect=c.resume_id==id and not c.id
+        local plan,skills=c.plan,c._skills
+        clear(c)
+        if reconnect then c.plan,c._skills=plan,skills end
+      end
       c._permission=mode(c)
       c.busy=true
       c.id,c.model,c.actual_effort=r.thread.id,r.model,r.reasoningEffort
+      if c.plan==nil and (r.collaborationMode or {}).mode=='plan' then c.plan=true end
       for _,t in ipairs(not rebind and r.thread.turns or {}) do
         for _,i in ipairs(t.items or {}) do
           if i.type=='userMessage' then
@@ -410,6 +440,7 @@ function A.resume(c,id,cb)
               elseif part.type=='localImage' then images[#images+1]=part.path
               elseif part.type=='image' then inline[#inline+1]='[图片]' end
             end
+            if c.relay_anchor then require('moonrelay').replay(c,table.concat(text,'\n')) end
             c.last=displayed(c,table.concat(text,'\n'))
             local question=usertext(c.last,images)
             if question~='' then inline[#inline+1]=question end
@@ -424,6 +455,88 @@ function A.resume(c,id,cb)
     end)
   end
   if c._detaching then c._detaching.resume=restore else rpc.start(root,restore) end
+end
+-- The turn ID is a precondition, never retry a steer on the next turn.
+function A.steer(c,text,cb)
+  cb=cb or function() end
+  if c.is_side or not c.id or not c.turn or not c.busy or c._cancel or c._operation or c.restoring or c.session.deleted then
+    return cb('本轮无法追加消息，请排到下一轮。')
+  end
+  if c._permission~=mode(c) then return cb(permission_error) end
+  if type(text)~='string' or vim.trim(text)=='' then return cb('请填写要补充的内容。') end
+  local id,turn=c.id,c.turn
+  rpc.call('turn/steer',{threadId=id,expectedTurnId=turn,input={{type='text',text=text,text_elements={}}}},function(r,e)
+    if not r or r.turnId~=turn then return cb(e or 'Codex 未确认这条补充，请检查当前回合。') end
+    if c.id==id and not c.session.deleted then c.last=text;log(c,'user',text) end
+    cb()
+  end)
+end
+
+-- Bind actions that bypass turn/start to a confirmed project and permission.
+function A.ensure(c,cb)
+  if c.id and c._permission~=mode(c) then A.permission_changed(c,c._permission,mode(c)) end
+  if c.id and c._permission~=mode(c) then return cb(permission_error) end
+  if c.id then return cb() end
+  if c.resume_id then
+    c.restoring=true
+    return A.resume(c,c.resume_id,cb)
+  end
+  local params=threadparams(c)
+  params.model=models.options(c).model
+  rpc.start(root,function(err)
+    if err then return cb(err) end
+    rpc.call('thread/start',params,function(r,e)
+      if not r then return cb(e or '无法启动 Codex 会话。') end
+      if c.session.deleted or not matches_root(c,r) or not confirmed(c,r) then
+        rpc.call('thread/unsubscribe',{threadId=r.thread.id})
+        return cb('项目或权限发生变化，已停止。')
+      end
+      c.id,c.model,c.actual_effort=r.thread.id,r.model,r.reasoningEffort
+      c._permission=mode(c)
+      paint(c)
+      cb()
+    end)
+  end)
+end
+
+function A.fork(c,turnId,cb)
+  local params=threadparams(c)
+  params.threadId=c.id
+  params.lastTurnId=turnId
+  params.ephemeral=false
+  rpc.call('thread/fork',params,function(r,e)
+    if not r then return cb(nil,e or '无法分叉。') end
+    local t=r.thread
+    if not t or not t.id or t.id==params.threadId or find(t.id) then return cb(nil,'Codex 分叉没有返回独立会话。') end
+    local valid=confirmed(c,r) and matches_root(c,r) and not t.ephemeral
+      and (not t.forkedFromId or t.forkedFromId==params.threadId)
+    -- Old servers can ignore lastTurnId. Never open a copy containing later turns.
+    local last=t.turns and t.turns[#t.turns]
+    if turnId and (not last or last.id~=turnId) then valid=false end
+    rpc.call('thread/unsubscribe',{threadId=t.id},function(_,err)
+      if err or not valid then return cb(nil,err or '无法核对分叉轮次、目录或权限，未打开副本。') end
+      cb(t.id)
+    end)
+  end)
+end
+
+function A.control(c,method,target)
+  if not c.id or c.busy or c._permission~=mode(c) then return vim.notify('会话忙碌或权限已变化。') end
+  local id,op=c.id,{}
+  c.busy,c._operation,c.last_error,c.stopped=true,op,nil,nil
+  local params={threadId=id}
+  if target then params.target=target;params.delivery='inline' end
+  paint(c)
+  rpc.call(method,params,function(r,e)
+    if c.id~=id or c._operation~=op then return end
+    if not r then return fail(c,e or '当前 Codex 不支持这个操作。') end
+    if target and ((r.reviewThreadId and r.reviewThreadId~=id) or not r.turn or not r.turn.id) then
+      return fail(c,'Codex 未确认当前会话的审查请求。')
+    end
+    if r.turn then c.turn=r.turn.id end
+    if c.turn and c._cancel then A.stop(c) end
+    paint(c)
+  end)
 end
 function A.history(path,cb)
   rpc.start(root,function(err)
@@ -462,6 +575,7 @@ function A.archive(c,cb)
   end)
 end
 function A.stop(c)
+  if c.busy then c.stopped=true end
   if c.turn and c.id then
     if c._interrupting then return end
     c._cancel,c._interrupting=true,true
@@ -472,6 +586,6 @@ function A.stop(c)
         log(c,'error',err)
       end
     end)
-  elseif c.busy and not c._resuming then c._cancel=true end
+  elseif c.busy then c._cancel=true end
 end
 return A

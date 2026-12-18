@@ -45,6 +45,7 @@ local function test()
  assert(get('vim.api.nvim_get_current_line()=="/gemini review"'))
  assert(get('vim.v.errmsg')=='')
  print('PASS embedded UI · click / permission switching / full confirmation, cancellation / cross-model preview')
+ dofile('checks/review_queue.lua')(lua,get,key,waitfor)
 end
 local ok,err=xpcall(test,debug.traceback)
 vim.fn.jobstop(ch);vim.fn.jobwait({ch},1200);vim.fn.delete(tmp,'rf')
