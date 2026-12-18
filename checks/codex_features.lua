@@ -41,7 +41,8 @@ function H.ui.submit(x)
   H.ui.put(x,'')
   agent.start(x,text)
 end
-agent.setup({root=s.root,log=H.ui.log,paint=noop,refresh=noop,focus=noop,active=H.current,channels=function() return {c} end})
+local paints=0
+agent.setup({root=s.root,log=H.ui.log,paint=function() paints=paints+1 end,refresh=noop,focus=noop,active=H.current,channels=function() return {c} end})
 local function command(cmd,args) desktop.command(H,c,cmd,args) end
 local function event(method,params) params.threadId=c.id;rpc.on_event(method,params) end
 local function finish(status)
@@ -141,15 +142,111 @@ event('item/completed',{item={type='exitedReviewMode',id='r',review='No findings
 assert(c.messages[#c.messages].text=='No findings')
 finish()
 respond['thread/compact/start']=function() return {} end
-command('compact');assert(c.busy)
+local function usage(turn,n)
+  event('thread/tokenUsage/updated',{turnId=turn,tokenUsage={last={totalTokens=n},total={totalTokens=999999},modelContextWindow=100000}})
+end
+local function marker(turn,id,done)
+  event(done and 'item/completed' or 'item/started',{turnId=turn,item={type='contextCompaction',id=id}})
+end
+local old_paints=paints
+usage('review',81000)
+assert(paints>old_paints and c.usage.last.totalTokens==81000)
+command('compact','ignored instructions')
+assert(not wire['thread/compact/start'] and not c.busy)
+command('compact');assert(c.busy and c.compacting=='manual' and not c.compaction)
+assert(vim.deep_equal(wire['thread/compact/start'],{threadId='main'}))
 respond['turn/interrupt']=function() return {} end
 agent.stop(c)
 event('turn/started',{turn={id='compact'}})
 assert(wire['turn/interrupt'].turnId=='compact' and wire['turn/interrupt'].threadId==c.id)
 event('item/completed',{item={type='contextCompaction',id='co'}})
+assert(c.compacting=='manual' and c.busy and not c.compaction)
 finish('interrupted')
+assert(not c.compacting and c.compaction.status=='interrupted' and not c.usage_stale)
 respond['thread/compact/start']=function() return nil,'unsupported' end
 command('compact');assert(not c.busy and c.last_error=='unsupported')
+assert(not c.compacting and c.compaction.status=='failed' and c.compaction.before==81000)
+
+-- An accepted RPC is not a completed compression. A marker and a successful
+-- turn confirm it. A late usage update belongs only to the matching turn.
+respond['thread/compact/start']=function() return {} end
+command('compact')
+event('turn/started',{turn={id='manual'}})
+marker('manual','m',false)
+marker('manual','m',true)
+event('thread/compacted',{turnId='manual'})
+finish()
+assert(not c.compacting and c.compaction.status=='completed' and c.compaction.kind=='manual')
+assert(c.usage_stale and c.compaction.before==81000 and not c.compaction.after)
+usage('older',1)
+assert(c.usage_stale and c.usage.last.totalTokens==81000)
+usage('manual',7000)
+assert(not c.usage_stale and c.compaction.after==7000)
+local count=#c.messages
+marker('manual','m',true)
+event('thread/compacted',{turnId='manual'})
+assert(#c.messages==count)
+command('compact')
+event('turn/started',{turn={id='missing'}})
+finish()
+assert(c.compaction.status=='unconfirmed' and c.usage_stale and not c.compacting)
+marker('missing','late',true)
+assert(c.compaction.status=='completed' and c.usage_stale)
+event('turn/started',{turn={id='outer'}})
+usage('outer',83000)
+assert(not c.usage_stale and not c.compaction.after)
+marker('outer','auto',false)
+assert(c.busy and c.compacting=='auto')
+wire['turn/steer']=nil
+agent.steer(c,'wait',function(err) assert(err) end)
+assert(not wire['turn/steer'])
+event('error',{turnId='outer',willRetry=true,error={message='retry'}})
+usage('outer',12000)
+marker('outer','auto',true)
+assert(c.busy and c.turn=='outer' and not c.compacting and c.compaction.kind=='auto')
+assert(c.compaction.before==83000 and c.compaction.after==12000 and not c.usage_stale)
+count=#c.messages
+event('thread/compacted',{turnId='outer'})
+assert(#c.messages==count)
+usage('outer',17000)
+assert(c.usage.last.totalTokens==17000 and c.compaction.after==12000)
+finish()
+
+command('compact')
+event('turn/started',{turn={id='failure'}})
+event('error',{turnId='failure',willRetry=false,error={message='terminal failure'}})
+assert(not c.busy and c.last_error=='terminal failure')
+marker('failure','failed',true)
+finish('failed')
+assert(c.compaction.status=='failed' and not c.compacting and c.last_error)
+command('compact')
+event('turn/started',{turn={id='legacy'}})
+event('thread/compacted',{turnId='legacy'})
+usage('legacy',4000)
+finish()
+assert(c.compaction.status=='completed' and c.compaction.after==4000)
+command('compact')
+marker('legacy','late-previous',true)
+event('turn/started',{turn={id='raced'}})
+finish()
+assert(c.compaction.status=='unconfirmed')
+usage('raced',2100)
+marker('raced','receipt',true)
+assert(c.compaction.status=='completed' and c.compaction.after==2100 and not c.usage_stale)
+command('compact')
+event('turn/started',{turn={id='failed-turn'}})
+marker('failed-turn','completed-too-early',true)
+finish('failed')
+assert(c.compaction.status=='failed' and not c.compacting)
+event('turn/started',{turn={id='auto-failure'}})
+marker('auto-failure','auto-error',false)
+event('error',{turnId='auto-failure',willRetry=false,error={message='automatic compaction failed'}})
+assert(c.busy)
+finish('failed')
+assert(c.compaction.kind=='auto' and c.compaction.status=='failed' and not c.compacting)
+event('turn/started',{turn={id='batch'}})
+event('turn/completed',{turn={id='batch',status='completed',items={{type='contextCompaction',id='only-item'}}}})
+assert(not c.busy and c.compaction.status=='completed' and c.usage_stale and not c.compaction.before)
 
 local accepted=false
 c.relay_accepted=function() accepted=true end
@@ -179,12 +276,20 @@ end
 agent.resume(c,'different',function(err) assert(err and err:find('项目')) end)
 assert(c.id=='main' and wire['thread/unsubscribe'].threadId=='different')
 c.relay_anchor='anchor'
-respond['thread/resume']=function() return thread('branch',{first}) end
+respond['thread/resume']=function()
+  rpc.on_event('thread/tokenUsage/updated',{threadId='branch',turnId='old',tokenUsage={last={totalTokens=1234}}})
+  return thread('branch',{first,{id='old',status='completed',items={{type='contextCompaction',id='past'}}}})
+end
 agent.resume(c,'branch',function(err) assert(not err) end)
 assert(replay=='private packet' and c.last=='human prompt')
+assert(not c.compaction and not c.compacting and not c.usage_stale and c.usage.last.totalTokens==1234)
+command('compact')
+rpc.on_exit('offline')
+assert(c.compaction.status=='failed' and not c.busy and not c.compacting)
 -- A reconnect can precede turn/start. Stopping while it is in flight must
 -- prevent an automatic send even if the resumed thread is otherwise valid.
 agent.reset(c)
+assert(not c.usage and not c.usage_stale and not c.compaction and not c.compacting)
 c.resume_id='branch'
 wire['turn/start']=nil
 respond['thread/resume']=function() agent.stop(c);return thread('branch',{first}) end

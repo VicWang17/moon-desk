@@ -173,6 +173,7 @@ local function update(c,u)
   elseif what=='current_mode_update' then c.ag_mode=u.currentModeId
   elseif what=='usage_update' then
     c.usage={last={},total={},contextTokens=u.used,modelContextWindow=u.size}
+    opt.refresh()
   elseif what=='plan' and u.entries then
     local lines={}
     for _,v in ipairs(u.entries) do lines[#lines+1]=(v.status=='completed' and '✓ ' or '· ')..text(v.content) end

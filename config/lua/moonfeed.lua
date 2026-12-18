@@ -40,25 +40,90 @@ local function welcome(c,line)
     center('⌘ N  新会话     ⌘ P  找文件     ⌘ G  代码','MoonSub')
   end
 end
+-- Keep a snapshot of the visible messages, never the whole session. An
+-- update can replace an earlier tool or plan, so comparing just the last
+-- message (or just the number of messages) is not sufficient.
+local limit=180
+local colors={relay='MoonHeading',info='MoonTip',error='MoonError',user='MoonText'}
+local function prefix(c,all,first,width)
+  local view=c.feed
+  if not view or view.buf~=c.buf or view.tick~=a.nvim_buf_get_changedtick(c.buf)
+    or view.width~=width or view.engine~=c.session.engine or view.root~=c.session.root or #all==0 then
+    return {buf=c.buf,width=width,engine=c.session.engine,root=c.session.root},first,0
+  end
+  local i=first
+  while i<=#all do
+    local old,m=view[i-first+1],all[i]
+    if not old or old.item~=m or old.text~=m.text or old.open~=m.open
+      or old.engine~=m.engine or old.kind~=m.kind then break end
+    i=i+1
+  end
+  if i>#all and #view==i-first and view.diff==c.diff and view.busy==c.busy
+    and view.restoring==c.restoring and view.compacting==c.compacting then
+    return view
+  end
+  -- A tool group can grow or shrink. Its single clickable heading, count
+  -- and expansion all depend on the last item in that group.
+  if (all[i] and all[i].kind=='tool') or (view[i-first+1] and view[i-first+1].kind=='tool') then
+    while i>first and all[i-1].kind=='tool' do i=i-1 end
+  end
+  local offset=i==first and 0 or view[i-first].rows
+  for n=#view,i-first+1,-1 do view[n]=nil end
+  return view,i,offset
+end
+local function highlight(c)
+  -- Tree-sitter already reacts to partial buffer changes. During generation
+  -- coalesce the auxiliary whole-buffer fallback for unsupported languages.
+  if not c.busy or not vim.b[c.buf].moon_markdown then return E.highlight(c.buf) end
+  if c.highlight_pending then return end
+  c.highlight_pending=true
+  local buf=c.buf
+  vim.defer_fn(function()
+    c.highlight_pending=nil
+    if c.buf==buf and c.busy and a.nvim_buf_is_loaded(buf) then E.highlight(buf) end
+  end,600)
+end
+local function diff_summary(c,width)
+  local plus,minus,paths=0,0,{}
+  for row in c.diff:gmatch('[^\n]+') do
+    if row:match('^%+%+%+ ') then
+      local path=row:sub(5):gsub('^b/','')
+      paths[#paths+1]=vim.fs.relpath(c.session.root,path) or path
+    elseif row:match('^%+') then plus=plus+1
+    elseif row:match('^%-') and not row:match('^%-%-%- ') then minus=minus+1 end
+  end
+  local title=#paths==1 and paths[1] or #paths>1 and (#paths..' 个文件') or '本轮改动'
+  return '  '..H.trim(title,math.max(10,width-29))..'   +'..plus..'  −'..minus..'    查看改动 ›'
+end
 function F.render(c)
   if not valid(c.win) or not c.buf or a.nvim_win_get_buf(c.win)~=c.buf then return end
   if c.buf==a.nvim_get_current_buf() and vim.tbl_contains({'v','V',string.char(22)},vim.fn.mode()) then
     c.deferred=true;return
   end
   c.deferred=nil
+  local all=relay.transcript(c,limit)
+  local first=math.max(1,#all-limit+1)
+  local width=a.nvim_win_get_width(c.win)
+  local view,i,offset=prefix(c,all,first,width)
+  if not i then
+    if c.force then a.nvim_win_set_cursor(c.win,{a.nvim_buf_line_count(c.buf),0}) end
+    c.force=nil
+    return
+  end
   local lines,marks={},{}
-  c.actions={}
+  if offset==0 then c.actions={} else
+    for row in pairs(c.actions) do if row>offset then c.actions[row]=nil end end
+  end
   local function line(txt,group,action)
     lines[#lines+1]='  '..txt
     if group then marks[#marks+1]={#lines-1,group} end
-    c.actions[#lines]=action
+    if action then c.actions[offset+#lines]=action end
   end
-  local all=relay.transcript(c)
   if #all==0 then
     if not c.busy then welcome(c,line) end
   else
-    local i=math.max(1,#all-179)
     while i<=#all do
+      local start=i
       local m=all[i]
       local e=m.engine or c.session.engine
       if m.kind=='tool' then
@@ -66,7 +131,7 @@ function F.render(c)
         while all[j+1] and all[j+1].kind=='tool' do j=j+1 end
         line('')
         local act=function() m.open=not m.open;F.render(c) end
-        line((m.open and '▾ ' or '▸ ')..(j-i+1)..' 项操作   '..H.trim(all[j].text,a.nvim_win_get_width(c.win)-20),'MoonTool',act)
+        line((m.open and '▾ ' or '▸ ')..(j-i+1)..' 项操作   '..H.trim(all[j].text,width-20),'MoonTool',act)
         if m.open then
           for k=i,j do
             for _,x in ipairs(vim.split(all[k].text,'\n',{plain=true})) do line('  '..x,'MoonTip') end
@@ -79,34 +144,37 @@ function F.render(c)
         elseif m.kind=='user' then line('你','MoonHeading')
         elseif m.kind=='error' then line('请求未完成','MoonWarn') end
         for _,x in ipairs(vim.split(m.text:gsub('\r',''),'\n',{plain=true})) do
-          line(x,({relay='MoonHeading',info='MoonTip',error='MoonError',user='MoonText'})[m.kind])
+          line(x,colors[m.kind])
         end
+      end
+      for n=start,i do
+        local item=all[n]
+        view[n-first+1]={item=item,text=item.text,open=item.open,engine=item.engine,kind=item.kind,rows=offset+#lines}
       end
       i=i+1
     end
   end
   if c.diff and c.diff~='' and not c.is_side then
-    local plus,minus,paths=0,0,{}
-    for row in c.diff:gmatch('[^\n]+') do
-      if row:match('^%+%+%+ ') then
-        local path=row:sub(5):gsub('^b/','')
-        paths[#paths+1]=vim.fs.relpath(c.session.root,path) or path
-      elseif row:match('^%+') then plus=plus+1
-      elseif row:match('^%-') and not row:match('^%-%-%- ') then minus=minus+1 end
-    end
-    local title=#paths==1 and paths[1] or #paths>1 and (#paths..' 个文件') or '本轮改动'
+    if view.diff~=c.diff then view.summary=diff_summary(c,width) end
     line('')
-    line('  '..H.trim(title,math.max(10,a.nvim_win_get_width(c.win)-29))..'   +'..plus..'  −'..minus..'    查看改动 ›','MoonReady',function() require('moondiff').command(H,c,'turn') end)
+    line(view.summary,'MoonReady',function() require('moondiff').command(H,c,'turn') end)
   end
-  if c.busy then line('');line(c.restoring and '···  恢复对话' or '···  正在处理','MoonTool') end
+  if c.busy or c.compacting then
+    local status=c.restoring and '恢复对话' or c.compacting=='auto' and '正在自动压缩上下文'
+      or c.compacting=='manual' and '正在压缩上下文' or '正在处理'
+    line('');line('···  '..status,'MoonTool')
+  end
   local follow=a.nvim_win_get_cursor(c.win)[1]>=a.nvim_buf_line_count(c.buf)-1
   vim.bo[c.buf].modifiable=true
-  a.nvim_buf_clear_namespace(c.buf,ns,0,-1)
-  a.nvim_buf_set_lines(c.buf,0,-1,false,lines)
-  for _,m in ipairs(marks) do a.nvim_buf_set_extmark(c.buf,ns,m[1],0,{end_col=#lines[m[1]+1],hl_group=m[2]}) end
+  a.nvim_buf_clear_namespace(c.buf,ns,offset,-1)
+  a.nvim_buf_set_lines(c.buf,offset,-1,false,lines)
+  for _,m in ipairs(marks) do a.nvim_buf_set_extmark(c.buf,ns,offset+m[1],0,{end_col=#lines[m[1]+1],hl_group=m[2]}) end
   vim.bo[c.buf].modifiable=false
-  if #all>0 then E.highlight(c.buf) end
-  if (follow or c.force) and #all>0 then a.nvim_win_set_cursor(c.win,{#lines,0}) end
+  view.diff,view.busy,view.restoring,view.compacting=c.diff,c.busy,c.restoring,c.compacting
+  view.tick=a.nvim_buf_get_changedtick(c.buf)
+  c.feed=#all>0 and view or nil
+  if #all>0 then highlight(c) end
+  if (follow or c.force) and #all>0 then a.nvim_win_set_cursor(c.win,{offset+#lines,0}) end
   c.force=nil
 end
 function F.paint(c)

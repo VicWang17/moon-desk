@@ -2,6 +2,7 @@ local a,fn=vim.api,vim.fn
 local H,F,R,E,T,P,Q,G,M= require('moonhub'),require('moonfeed'),require('moonrail'),require('moonextras'),require('moontree'),require('moonpicker'),require('moonquota'),require('moonagy'),require('moonmodels')
 local pulse=require('moonpulse')
 local permissions=require('moonpermissions')
+local context=require('mooncontext')
 local queue,review,changes=require('moonqueue'),require('moonreview'),require('moondiff')
 local codexCommands={plan=true,goal=true,review=true,compact=true,skills=true,mcp=true,agents=true,fork=true}
 local D={log=F.log,paint=F.paint}
@@ -66,9 +67,14 @@ local function header(c)
     if w<52 then badge=' '..label..'  ' end
     right=button('Permissions',badge,permissions.color(s))..right
   end
-  local compact=w<50 or (w<60 and attach)
+  local ctx,colorCtx=context.label(c,w<74 or attach~=nil)
+  local room=fn.strdisplaywidth(ctx)+2
+  if w>=17+room+fn.strdisplaywidth(badge)+(attach and 10 or 0)+((not side and w<40) and 6 or 0) then
+    right=button('Context'..suffix,' '..ctx..' ',colorCtx)..right
+  else room=0 end
+  local compact=w-room<50 or (w-room<60 and attach)
   if compact then agent=button('Engine',' '..H.icon(e)..'  ',color) end
-  local reserve=(compact and 17 or 26)+(attach and 10 or 0)+((not side and w<40) and 6 or 0)+fn.strdisplaywidth(badge)
+  local reserve=(compact and 17 or 26)+(attach and 10 or 0)+((not side and w<40) and 6 or 0)+fn.strdisplaywidth(badge)+room
   local caption=model(c).caption(c)
   if e=='agy' then caption=caption=='Gemini' and '选择模型' or caption:gsub('^Gemini ','') end
   caption=H.trim(caption,math.max(0,w-reserve))
@@ -319,7 +325,7 @@ local commands={
   {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
   {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
   {'skills','插入技能 · $ + Tab'},{'agents','查看 Codex 子代理'},{'mcp','查看 MCP 工具'},
-  {'compact','压缩 Codex 上下文'},{'terminal','切换项目终端'},
+  {'context','上下文占用、缓存与自动压缩'},{'compact','提前压缩 Codex 上下文'},{'terminal','切换项目终端'},
   {'new','新建会话','⌘ N'},{'switch','切换会话','⌘ J'},{'search','搜索标题、项目、分支或已载入对话'},
   {'sessions','打开左侧会话列表'},
   {'project','打开其他项目'},{'history','恢复当前项目的历史会话'},
@@ -341,6 +347,7 @@ function D.help()
     {'任务期间排队或补充要求','/queue 或 /steer'},
     {'分叉会话 / 独立工作树','/fork 或 /worktree'},
     {'计划模式 / 管理目标','/plan 或 /goal'},
+    {'上下文与缓存 · Codex 自动压缩','/context 或 /compact'},
     {'技能、工具、子代理','$ Tab · /mcp · /agents'},
     {'本地终端 · Ctrl+E 回到提问','/terminal'},
     {'打开左侧会话列表','/sessions'},
@@ -364,11 +371,10 @@ function D.usage(c,status)
       items[#items+1]={label='项目权限',note=permissions.label(c.session),access=true,group=c.session.permission=='full' and 'MoonWarn' or 'MoonAssistant'}
       if c.is_side then items[#items+1]={label='侧聊',note=e=='agy' and 'Plan · 拒绝额外授权' or '只读'} end
       vim.list_extend(items,permissions.path_rows(c.session.root,math.max(11,math.min(64,vim.o.columns-6)-9)))
-      if c.usage then
-        local t=c.usage.contextTokens or (c.usage.last or {}).totalTokens
-        if t then table.insert(items,{label='上下文用量 · tokens',note=t..(c.usage.modelContextWindow and ' / '..c.usage.modelContextWindow or '')}) end
-        if (c.usage.total or {}).totalTokens then table.insert(items,{label='本会话累计 tokens',note=tostring(c.usage.total.totalTokens)}) end
-      end
+      local x=context.snapshot(c)
+      local detail=x.used and x.used..(x.size and ' / '..x.size or '') or (c.usage_stale and '等待更新' or '待上报')
+      table.insert(items,{label='上下文 · '..(x.busy and '正在压缩' or x.pct and '已用 '..x.pct or '查看详情'),note=detail,context=true})
+      if x.total then table.insert(items,{label='本会话累计 tokens',note=tostring(x.total)}) end
     end
     vim.list_extend(items,(e=='agy' and G or Q).items())
     vim.list_extend(items,(e=='agy' and Q or G).items())
@@ -377,6 +383,7 @@ function D.usage(c,status)
     P.open({title=status and '会话与额度' or '账户额度  /  本地时间',items=items,width=64,footer='↑↓ 滚动    ↵ 刷新或关闭    Esc 返回',
       cancel=done,select=function(i)
         if i.access then return permissions.menu(H,c.session.main) end
+        if i.context then return context.open(H,c) end
         if not i.refresh then return done() end
         local count=0
         local function update()
@@ -422,6 +429,7 @@ local function attach_file(c,name)
 end
 function D.command(c,cmd,args)
   local s=c.session
+  if cmd=='context' then return context.open(H,c) end
   if cmd=='gemini' or cmd=='codex' then return require('moonrelay').request(H,c,cmd,args) end
   if cmd=='queue' then
     if args=='' then return queue.menu(H,s) end
@@ -504,7 +512,13 @@ function D.submit(c)
       return D.command(c,cmd,args)
     end
     if codexCommands[cmd] and not (cmd=='review' and args=='show') and (s.engine~='codex' or c.is_side) then
-      return vim.notify('请在 Codex 主对话使用 /'..cmd..'。审查可用 /review gemini。')
+      return vim.notify('请在 Codex 主对话使用 /'..cmd..'。'..(cmd=='compact' and '用 /context 查看当前上下文。' or ''))
+    end
+    if cmd=='compact' then
+      if args~='' then return vim.notify('请单独输入 /compact。已保留草稿。') end
+      if queue.count(s)>0 or H.busy(s) or H.pending(s) or c.building or s.reviewing then
+        return vim.notify('请先处理当前任务、审批或队列。Codex 仍会按需自动压缩。')
+      end
     end
   end
   if (cmd=='side' or cmd=='btw') and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
@@ -561,6 +575,7 @@ local function bindings()
     buttonfn('Submit'..suffix,function() local c=chan();if c.busy then D.stop(c) else D.submit(c) end end)
     buttonfn('Model'..suffix,function() local c=chan();D.focus(c);model(c).command(c,'') end)
     buttonfn('Quota'..suffix,function() D.usage(chan()) end)
+    buttonfn('Context'..suffix,function() context.open(H,chan()) end)
     buttonfn('Attachment'..suffix,function() E.manage(chan()) end)
   end
   local buttons={

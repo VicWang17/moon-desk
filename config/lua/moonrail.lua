@@ -1,16 +1,49 @@
 local a,H=vim.api,require('moonhub')
 local R={}
 local ns=a.nvim_create_namespace('MoonList')
+local cache
 local function width() return math.max(23,math.min(36,math.floor(vim.o.columns*.217))) end
 function R.shown() return R.win and a.nvim_win_is_valid(R.win) end
 function R.hide()
   if R.shown() then a.nvim_win_close(R.win,false) end
-  R.win=nil
+  R.win=nil;cache=nil
+end
+-- Streaming an answer changes badges much more often than it changes rows.
+-- Keep click targets intact and only replace the badge extmark in that case.
+local function same_rows(w)
+  if not cache or cache.buf~=R.buf or cache.active~=H.active or cache.width~=w
+      or cache.count~=#H.all or cache.tick~=a.nvim_buf_get_changedtick(R.buf) then return false end
+  for _,s in ipairs(H.all) do
+    local v=cache.list[s]
+    if not v or v.root~=s.root or v.engine~=s.engine or v.title~=s.title or v.time~=s.time
+        or v.pin~=s.pinned or v.archived~=s.archived then return false end
+  end
+  return true
+end
+local function badges()
+  for s,v in pairs(cache.list) do
+    if v.line then
+      local badge,group=H.status(s)
+      if badge~=v.badge or group~=v.group then
+        if badge~=' ' then
+          v.id=a.nvim_buf_set_extmark(R.buf,ns,v.line,0,{id=v.id,virt_text={{badge..' ',group}},virt_text_pos='right_align'})
+        elseif v.id then
+          a.nvim_buf_del_extmark(R.buf,ns,v.id);v.id=nil
+        end
+        v.badge,v.group=badge,group
+      end
+    end
+  end
 end
 function R.render()
   if not R.shown() or not H.active then return end
-  local lines,marks,rows={},{},{}
   local w=a.nvim_win_get_width(R.win)
+  if same_rows(w) then return badges() end
+  local lines,marks,rows={},{},{}
+  cache={buf=R.buf,active=H.active,width=w,count=#H.all,list={}}
+  for _,s in ipairs(H.all) do
+    cache.list[s]={root=s.root,engine=s.engine,title=s.title,time=s.time,pin=s.pinned,archived=s.archived}
+  end
   local function row(text,group,fn,s)
     lines[#lines+1]=text;rows[#lines]={fn=fn,s=s}
     if group then marks[#marks+1]={#lines-1,0,{hl_group=group,end_col=#text}} end
@@ -34,14 +67,13 @@ function R.render()
     for _,s in ipairs(dirs[dir]) do
       local icon='   '..H.icon(s.engine)
       local text=icon..'  '..H.trim(s.title,w-10)
-      local badge,group=H.status(s)
       row(text,nil,function() H.enter(s) end,s)
+      cache.list[s].line=#lines-1
       if H.active==s then
         active=#lines
         marks[#marks+1]={#lines-1,0,{line_hl_group='MoonActive',priority=90}}
       end
       marks[#marks+1]={#lines-1,3,{hl_group=s.engine=='agy' and 'MoonSky' or 'MoonAssistant',end_col=#icon,priority=200}}
-      if badge~=' ' then marks[#marks+1]={#lines-1,0,{virt_text={{badge..' ',group}},virt_text_pos='right_align'}} end
     end
     row('')
   end
@@ -53,6 +85,8 @@ function R.render()
   a.nvim_buf_clear_namespace(b,ns,0,-1)
   for _,m in ipairs(marks) do a.nvim_buf_set_extmark(b,ns,unpack(m)) end
   vim.bo[b].modifiable=false
+  cache.tick=a.nvim_buf_get_changedtick(b)
+  badges()
   if active and R.current~=H.active then a.nvim_win_set_cursor(R.win,{active,0});R.current=H.active end
 end
 function R.show()

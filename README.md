@@ -31,6 +31,14 @@ bash install.sh
 
 这会打开一个只有几行 Lua 的小项目 Moonbar。它不会改你 Mac 的顶栏。默认是 Codex，只有 Gemini 的话，先输入 `/new gemini`。演示项目也会查询账号额度，发消息会用到真实额度。
 
+### 聊很长也能接着做吗？
+
+Codex 会按模型配置[自动压缩上下文](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)。Moon 会显示压缩进度，平时不用手动操作。想提前整理时，点输入框上方的「上下文」选「提前压缩当前上下文」，或在空闲的 Codex 主对话里输入 `/compact`。压缩可能省略旧细节，仍能在聊天里翻到的内容，模型未必能逐字看到。
+
+- `/context` 显示最近上报的用量、窗口大小、估算剩余量和输入缓存读取占比。收到同一轮的新数据时，也会显示最近一次压缩前后的用量。Gemini 仅显示 Antigravity 上报的数据。
+- 输入栏的百分比表示上下文**已用**量，按最近使用量除以模型上报的窗口大小估算。它和账号剩余额度、累计 token 数、自动压缩阈值分别计算。尚未上报时显示 `—`。查账户额度用 `/usage`。
+- 长回答逐段更新，左侧列表单独刷新状态。想在自己的 Mac 上对比耗时，可以跑[离线渲染测试](docs/rendering.md)。
+
 ### 只想让 Gemini 看一眼？
 
 比如你刚让 Codex 给未读数字加了上限，在同一个输入框里发 `/review gemini 帮我看一下 99 和 100 的边界`。Codex 还没写完也可以先排队。等它结束，Moon 会把要发给 Gemini 的内容摊开给你看。
@@ -111,6 +119,14 @@ bash install.sh
 ```
 
 This opens Moonbar, a tiny Lua project you can edit without touching your Mac’s menu bar. Moon Desk starts with Codex. If you only have Gemini, type `/new gemini` first. The demo checks your account limits and uses your actual quota when you send a message.
+
+### Keep going in long chats
+
+Codex [compacts context automatically](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit) according to the model configuration. Moon shows progress as it happens. To compact early, click **上下文** above the prompt and select **提前压缩当前上下文**, or use `/compact` in an idle Codex main chat. Earlier details can fall out of the model’s working context even while they remain visible in the chat.
+
+- `/context` shows the latest reported usage, window size, estimated room left and share of input read from cache. When same-turn samples are available, it also compares usage before and after the latest compaction. Gemini shows the data reported by Antigravity.
+- The prompt shows the estimated percentage **used** in the reported window. The automatic threshold, cumulative tokens and account limits are separate. Missing values appear as `—`. Use `/usage` for account limits.
+- Moon updates only the changed portion of streaming replies and refreshes sidebar badges separately. Try the [offline rendering benchmark](docs/rendering.md) on your Mac.
 
 ### Ask for a second opinion
 

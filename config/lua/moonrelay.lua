@@ -96,10 +96,13 @@ function R.replay(c,raw)
     c.diff,c.ag_diff=nil,nil
   end
 end
-function R.transcript(c)
+function R.transcript(c,tail)
   if c.is_side or not c.session.earlier then return c.messages end
   if c.session.relay_loading or (c.restoring and c.busy and c.relay_anchor) then return c.session.earlier end
-  local out=vim.list_slice(c.session.earlier)
+  -- Rendering only needs the visible suffix. Handoffs and search still see all turns.
+  if tail and #c.messages>=tail then return c.messages end
+  local history=c.session.earlier
+  local out=vim.list_slice(history,tail and math.max(1,#history+#c.messages-tail+1) or 1)
   vim.list_extend(out,c.messages)
   return out
 end

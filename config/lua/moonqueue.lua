@@ -69,7 +69,7 @@ function Q.enqueue(H,c,text)
 end
 function Q.steer(H,c,text)
   if not allowed(H,c) then return end
-  if not c.busy or c.session.engine~='codex' or not c.turn or c.restoring or c.steering then
+  if not c.busy or c.session.engine~='codex' or not c.turn or c.restoring or c.steering or c.compacting or c._operation then
     return vim.notify('仅可在 Codex 正在执行的轮次中补充文字。支持 /queue 排队。')
   end
   if not text:find('%S') then return vim.notify('使用 /steer 补充要求') end
@@ -91,7 +91,7 @@ function Q.follow(H,c,text)
   if s.relay_pending or c.loading or c.restoring or c.steering then return vim.notify('上一条指令尚未处理完成，草稿已保留。') end
   if text:sub(1,1)=='/' then return Q.enqueue(H,c,text) end
   local items={{label='排到下一轮',note='按顺序发送',action=Q.enqueue}}
-  if s.engine=='codex' and c.turn then
+  if s.engine=='codex' and c.turn and not c.compacting and not c._operation then
     table.insert(items,{label='立即补充到本轮',note='/steer',action=Q.steer})
   end
   table.insert(items,{label='留在草稿',note='Esc'})

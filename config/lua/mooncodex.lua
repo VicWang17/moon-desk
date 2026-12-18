@@ -188,7 +188,7 @@ function M.item(c,i,done,log)
     activity(c,i.agentThreadId,i.agentPath,status,nil,log)
   elseif i.type=='enteredReviewMode' then log(c,'info','审查 · '..clean(i.review),i.id)
   elseif done and i.type=='exitedReviewMode' then log(c,'answer',i.review or '审查结束。',i.id)
-  elseif done and i.type=='contextCompaction' then log(c,'info','上下文已压缩。',i.id) end
+  elseif done and i.type=='contextCompaction' then log(c,'info','历史记录 · 上下文已压缩。',i.id) end
 end
 function M.event(c,method,p,log)
   if method=='turn/plan/updated' then
@@ -304,6 +304,7 @@ function M.command(H,c,cmd,args)
   if cmd=='skills' then return M.skills(H,c,args:gsub('^%$','')) end
   if cmd=='mcp' then return mcp(H,c) end
   if cmd=='plan' then return plan(H,c,args) end
+  if cmd=='compact' and args~='' then return vim.notify('请单独输入 /compact。Codex 不接受附加压缩指令。') end
   local target
   if cmd=='review' then
     target=review_target(args)

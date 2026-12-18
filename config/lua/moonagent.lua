@@ -3,6 +3,7 @@ local rpc=require('moonrpc')
 local models=require('moonmodels')
 local quota=require('moonquota')
 local desktop=require('mooncodex')
+local compact=require('mooncompact')
 local A={}
 local opt,root,log,paint
 -- Thread requests use sandbox names. Per-turn overrides use structured policies.
@@ -56,6 +57,8 @@ local function find(id)
   end
 end
 local function finish(c)
+  compact.abort(c)
+  c._resume_usage=nil
   c.busy,c.turn,c._awaiting,c._resuming=false,nil,nil,nil
   c._changes,c._cancel,c._interrupting=nil,nil,nil
   c._operation=nil
@@ -91,6 +94,13 @@ end
 local function event(method,p)
   if method:match('^account/') then return quota.event(method,p) end
   local c=find(p.threadId)
+  if not c and method=='thread/tokenUsage/updated' and p.threadId then
+    -- A resumed thread can report usage before the resume response. Wait
+    -- until its identity, directory and permissions have all been verified.
+    for _,candidate in ipairs(opt.channels()) do
+      if candidate._resuming==p.threadId then candidate._resume_usage=p;return end
+    end
+  end
   if not c then return end
   if method=='serverRequest/resolved' then
     if c._awaiting then c._awaiting[p.requestId]=nil end
@@ -107,22 +117,31 @@ local function event(method,p)
   elseif method=='model/rerouted' then
     c.rerouted=p.toModel
     log(c,'info','本轮 Codex 改用 '..p.toModel)
-  elseif method=='thread/tokenUsage/updated' then c.usage=p.tokenUsage
+  elseif method=='thread/tokenUsage/updated' then
+    if compact.usage(c,p) then paint(c) end
   elseif method=='thread/goal/updated' or method=='thread/goal/cleared' or method=='turn/plan/updated' then
     desktop.event(c,method,p,log)
   elseif method=='turn/started' then
+    if c._ended_turn==p.turn.id then return end
     c.busy=true; c.turn=p.turn.id; paint(c)
     if c._cancel then A.stop(c) end
   elseif method=='item/agentMessage/delta' or method=='item/plan/delta' then
     log(c,'answer',p.delta,p.itemId,true)
+  elseif method=='thread/compacted' or
+      ((method=='item/started' or method=='item/completed') and p.item.type=='contextCompaction') then
+    compact.item(c,p,method~='item/started',log)
+    paint(c)
   elseif method=='item/started' or method=='item/completed' then
     item(c,p.item,method=='item/completed')
   elseif method=='turn/diff/updated' then c.diff=p.diff; paint(c)
   elseif method=='turn/completed' then
-    if c.turn and c.turn~=p.turn.id then return end
+    if not c.busy or (c.turn and c.turn~=p.turn.id) or
+        (not c.turn and c._ended_turn and c._ended_turn==p.turn.id) then return end
+    local err=compact.finish(c,p.turn,log)
     finish(c)
-    if p.turn.status=='failed' then fail(c,(p.turn.error or {}).message or '任务失败')
+    if p.turn.status=='failed' then fail(c,(p.turn.error or {}).message or err or '任务失败')
     elseif p.turn.status=='interrupted' then c.stopped=true;log(c,'info','已停止')
+    elseif err then fail(c,err)
     end
     paint(c)
     if not c.is_side then
@@ -133,6 +152,13 @@ local function event(method,p)
     end
   elseif method=='error' and p.willRetry then
     log(c,'info','正在重试  '..one((p.error or {}).message),'retry-'..tostring(p.turnId))
+  elseif method=='error' and c.compacting then
+    local err=compact.error(c,p)
+    -- A rejected manual operation may have no accompanying turn/completed.
+    -- Never end a surrounding agent turn for an automatic compaction error.
+    if err and p.willRetry==false and c.compacting=='manual' then fail(c,err) end
+  elseif method=='thread/status/changed' and c.compacting=='manual' and (p.status or {}).type=='systemError' then
+    fail(c,'Codex 会话发生错误，未能确认压缩。')
   elseif method=='thread/closed' then
     if not c.is_side then c.resume_id=c.id end
     c.id,c._awaiting,c._permission=nil,nil,nil
@@ -214,12 +240,13 @@ function A.setup(o)
 end
 local function clear(c)
   finish(c)
+  compact.reset(c)
   c.stopped=nil
   c.plan,c.goal,c.agents,c._skills=nil,nil,nil,nil
   c._permission,c._detaching,c._rebind=nil,nil,nil
   c.id,c.resume_id,c.model,c.diff,c.last_error=nil,nil,nil,nil,nil
   c.messages={}; c.index={}
-  c.actual_effort,c.rerouted,c.usage,c.turn_options=nil,nil,nil,nil
+  c.actual_effort,c.rerouted,c.turn_options=nil,nil,nil
 end
 function A.reset(c)
   if c.busy then return end
@@ -417,6 +444,7 @@ function A.resume(c,id,cb)
         rpc.call('thread/unsubscribe',{threadId=c.id})
         A.reset(c.session.side)
       end
+      local usage=c._resume_usage
       if rebind then
         finish(c)
         c._rebind,c.last_error=nil,nil
@@ -430,6 +458,7 @@ function A.resume(c,id,cb)
       c._permission=mode(c)
       c.busy=true
       c.id,c.model,c.actual_effort=r.thread.id,r.model,r.reasoningEffort
+      if usage then compact.usage(c,usage) end
       if c.plan==nil and (r.collaborationMode or {}).mode=='plan' then c.plan=true end
       for _,t in ipairs(not rebind and r.thread.turns or {}) do
         for _,i in ipairs(t.items or {}) do
@@ -459,7 +488,7 @@ end
 -- The turn ID is a precondition, never retry a steer on the next turn.
 function A.steer(c,text,cb)
   cb=cb or function() end
-  if c.is_side or not c.id or not c.turn or not c.busy or c._cancel or c._operation or c.restoring or c.session.deleted then
+  if c.is_side or not c.id or not c.turn or not c.busy or c._cancel or c._operation or c.compacting or c.restoring or c.session.deleted then
     return cb('本轮无法追加消息，请排到下一轮。')
   end
   if c._permission~=mode(c) then return cb(permission_error) end
@@ -524,6 +553,7 @@ function A.control(c,method,target)
   if not c.id or c.busy or c._permission~=mode(c) then return vim.notify('会话忙碌或权限已变化。') end
   local id,op=c.id,{}
   c.busy,c._operation,c.last_error,c.stopped=true,op,nil,nil
+  if method=='thread/compact/start' then compact.begin(c,'manual') end
   local params={threadId=id}
   if target then params.target=target;params.delivery='inline' end
   paint(c)
