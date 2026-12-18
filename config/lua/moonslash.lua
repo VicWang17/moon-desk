@@ -97,7 +97,7 @@ function S.accept(c,D,enter)
   local p=active and active.c==c and active.q==q and active
   local item=p and p.items[p.index] or D.matches(c,q)[1]
   close(c)
-  if not item or (enter and (q==item.cmd or (q=='permission' and not (p and p.moved)))) then return false end
+  if not item or (enter and (q==item.cmd or (item.alias and not (p and p.moved)))) then return false end
   local text='/'..item.cmd..' '
   a.nvim_buf_set_lines(c.input,0,-1,false,{text})
   a.nvim_win_set_cursor(c.prompt,{1,#text})

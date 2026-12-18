@@ -28,6 +28,7 @@ local function test()
  lua('vim.api.nvim_list_uis=function() return {{width=110,height=45}} end;H=require("moonhub");D=require("moondesk");assert(vim.fn.exepath("codex")=="" and vim.fn.exepath("agy")=="");H.backend(H.active.main).start=function() error("test should never send") end')
  check('default','mooninput')
  dofile('checks/slash_ui.lua')(lua,get,key,waitfor,call)
+ dofile('checks/appearance_ui.lua')(lua,get,key,waitfor,call)
  local w=get('H.active.main.prompt')
  local y=call('win_get_position',w)[1]
  call('input_mouse','left','press','',0,y,96);vim.wait(60);call('input_mouse','left','release','',0,y,96)

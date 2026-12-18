@@ -183,10 +183,6 @@ end
 
 function M.setup(opts)
   root, open = vim.uv.fs_realpath(opts.root) or fs.normalize(opts.root, {plain=true}), opts.open
-  for name, attrs in pairs({
-    Title={fg='#F6C177', bg='#302D41', bold=true}, Normal={fg='#DFD9F0', bg='#282537'},
-    Active={bg='#403953', bold=true}, Cursor={bg='#342F46'}, Icon={fg='#9CCFD8'}, Gold={fg='#F6C177'},
-  }) do a.nvim_set_hl(0, 'MoonTree' .. name, attrs) end
   local group = a.nvim_create_augroup('MoonTreeEvents', {clear=true})
   a.nvim_create_autocmd('VimResized', {group=group,callback=function()
     if M.window() then a.nvim_win_set_width(win,width()) end

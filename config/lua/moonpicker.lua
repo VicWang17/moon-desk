@@ -18,9 +18,13 @@ function P.open(o)
   local w=math.max(20,math.min(o.width or 49,vim.o.columns-6))
   local h=math.max(1,math.min(#items,vim.o.lines-6,15))
   local b=a.nvim_create_buf(false,true)
-  local lines,marks={},{}
+  local lines,marks,swatches={},{},{}
   for i,it in ipairs(items) do
     local prefix=it.active and '  ●  ' or '     '
+    if it.colors and w>=48 then
+      swatches[i]=#prefix
+      prefix=prefix..('●'):rep(#it.colors)..'  '
+    end
     local note=fit(it.note,math.floor(w*0.38))
     local label=fit(it.label,w-vim.fn.strdisplaywidth(note)-8)
     local left=prefix..label
@@ -33,6 +37,14 @@ function P.open(o)
   for i,it in ipairs(items) do
     if it.active or it.group then a.nvim_buf_set_extmark(b,ns,i-1,0,{end_col=marks[i],hl_group=it.group or 'MoonAssistant'}) end
     if it.note then a.nvim_buf_set_extmark(b,ns,i-1,marks[i],{end_col=#lines[i],hl_group='MoonTool'}) end
+    if swatches[i] then
+      for j,color in ipairs(it.colors) do
+        local group='MoonSwatch'..i..'_'..j
+        a.nvim_set_hl(0,group,{fg=color})
+        local col=swatches[i]+(j-1)*#'●'
+        a.nvim_buf_set_extmark(b,ns,i-1,col,{end_col=col+#'●',hl_group=group,priority=150})
+      end
+    end
   end
   vim.cmd.stopinsert()
   local win=a.nvim_open_win(b,true,{
@@ -44,7 +56,6 @@ function P.open(o)
   local wo=vim.wo[win]
   wo.wrap=false; wo.cursorline=true;wo.cursorlineopt='line';wo.scrolloff=2;wo.winbar=''
   wo.winhighlight='Normal:MoonInput,NormalFloat:MoonInput,FloatBorder:MoonAuthor,CursorLine:MoonPickerLine'
-  a.nvim_set_hl(0,'MoonPickerLine',{bg='#514561',bold=true})
   a.nvim_win_set_cursor(win,{o.start or 1,2})
   local closed=false
   local function close(restore)

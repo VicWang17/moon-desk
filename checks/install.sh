@@ -45,6 +45,10 @@ install_minimal
 [[ -x "$moon" && -x "$config/bin/run" && ! -e "$config/bin/moon-pulse" ]]
 [[ ! -e "$HOME/Applications/Moon Desk.app" && ! -e "$config/bin/agy" ]]
 cmp assets/MoonDeskPixels.ttf "$HOME/Library/Fonts/MoonDeskPixels.ttf"
+pixel=fusion-pixel-12px-monospaced-zh_hans.otf
+cmp "assets/fusion-pixel/$pixel" "$HOME/Library/Fonts/$pixel"
+cmp assets/fusion-pixel/OFL.txt "$config/licenses/OFL.txt"
+echo original > "$HOME/Library/Fonts/$pixel"
 cmp demo/src/badge.lua "$demo/src/badge.lua"
 MOON_GLYPHS=1 NVIM=parent NVIM_LISTEN_ADDRESS=parent EXPECTED_DIR="$demo" "$moon" --here --demo
 EXPECTED_DIR="$demo/src" EXPECTED_FILE=badge.lua "$moon" --here "$demo/src/badge.lua"
@@ -57,4 +61,5 @@ install_minimal
 cmp config/init.lua "$config/init.lua"
 [[ $(cat "$HOME/.config/nvim/init.lua") == original ]]
 [[ $(cat "$HOME/.config/kitty/kitty.conf") == original ]]
+[[ $(cat "$HOME/Library/Fonts/$pixel") == original ]]
 echo 'Moon Desk installer checks passed.'

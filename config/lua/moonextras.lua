@@ -281,16 +281,5 @@ function M.setup(opts)
   a.nvim_create_autocmd('VimLeavePre',{callback=function()
     for path in pairs(temporary) do uv.fs_unlink(path) end
   end})
-  for g,style in pairs({
-    ['@markup.heading.markdown']={fg='#f8c57e',bold=true},
-    ['@markup.strong.markdown_inline']={fg='#f4d3a8',bold=true},
-    ['@markup.raw.markdown_inline']={fg='#a8dbc6',bg='#333046'},
-    ['@markup.raw.block.markdown']={fg='#c6bdd9'},
-    ['@markup.link.label.markdown_inline']={fg='#9ccfd8',underline=true},
-    ['@markup.italic.markdown_inline']={fg='#c7a7ee',italic=true},
-  }) do a.nvim_set_hl(0,g,style) end
-  for i=1,6 do
-    a.nvim_set_hl(0,'@markup.heading.'..i..'.markdown',{fg=i==1 and '#f8c57e' or '#c7a7ee',bold=true})
-  end
 end
 return M

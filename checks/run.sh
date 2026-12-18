@@ -17,9 +17,10 @@ offline() {
     LANG=en_US.UTF-8 SHELL=/bin/sh TERM=xterm-256color "$@"
 }
 
-for test in handoff trim patch codex_quota codex_features search diff feed agy/mock popup_offline delete_ui; do
+for test in handoff trim patch codex_quota codex_features search diff feed agy/mock popup_offline delete_ui quit; do
   offline nvim --clean -i NONE -n --headless -l "checks/$test.lua"
 done
+offline python3 scripts/pixel_ranges.py --check
 offline python3 checks/permissions_ui.py
 offline python3 checks/relay_ui.py
 offline python3 checks/relay_ui.py --mouse

@@ -33,6 +33,22 @@ bash install.sh
 
 在主对话或侧聊的空输入框里打 `/`，上方会列出当前可用的命令和中文说明。接着打 `mo` 就能找到 `/model`。按 `↑` `↓` 选择，`Tab` 填入，`Esc` 收起提示并保留草稿。命令没打完时回车补全，打完整后回车执行。
 
+**退出 Moon Desk** 时，在主对话或侧聊输入 `/q` 或 `/quit`，按回车即可关闭当前 Moon 窗口。有任务、排队消息或草稿时会先询问，按 `Esc` 可以返回。未保存的文件会由 Neovim 单独提示。
+
+### 换配色和字体
+
+输入 `/theme` 或 `/font`，按方向键选择，回车应用，`Esc` 取消。默认配色是 GitHub Dark，默认字体沿用 Kitty 的设置。
+
+| 想要的效果 | 输入 |
+| --- | --- |
+| 墨黑、炭灰、深夜蓝 | `/theme github-dark`、`/theme one-dark`、`/theme tokyo-night` |
+| 柔和紫、暖灰、原来的 Moon、浅色 | `/theme catppuccin-mocha`、`/theme gruvbox-dark`、`/theme moon`、`/theme github-light` |
+| 中文、英文和数字都用像素字 | `/font pixel` 或 `/font 像素` |
+| 中文像素字，英文用 Menlo | `/font mixed` |
+| 普通等宽字体或恢复默认 | `/font menlo`、`/font monaco`、`/font default` |
+
+专用 Kitty 窗口会自动加载新设置。用 `moon --here` 时，配色会在编辑器里生效，字体选择留到下次用 `moon` 打开专用窗口。选择保存在 Moon 自己的 `appearance.conf`，默认位于 `~/.local/state/moon-desk/`。安装器把 [Fusion Pixel 12px 简体版](assets/fusion-pixel/SOURCE.md) 放进当前用户的字体目录，普通 Kitty 配置保持原样。像素字库没有收录的汉字由系统字体补上。
+
 ### 聊很长也能接着做吗？
 
 Codex 会按模型配置[自动压缩上下文](https://learn.chatgpt.com/docs/config-file/config-reference#model_auto_compact_token_limit)。Moon 会显示压缩进度，平时不用手动操作。想提前整理时，点输入框上方的「上下文」选「提前压缩当前上下文」，或在空闲的 Codex 主对话里输入 `/compact`。压缩可能省略旧细节，仍能在聊天里翻到的内容，模型未必能逐字看到。
@@ -127,6 +143,22 @@ bash install.sh
 This opens Moonbar, a tiny Lua project you can edit without touching your Mac’s menu bar. Moon Desk starts with Codex. If you only have Gemini, type `/new gemini` first. The demo checks your account limits and uses your actual quota when you send a message.
 
 Type `/` in an empty main or side prompt to see commands for that chat. Keep typing to filter, for example `/mo` for `/model`. Use the arrow keys to select, `Tab` to fill in and `Esc` to dismiss without losing your draft. Enter completes a partial name and runs a fully typed command.
+
+**To quit Moon Desk**, type `/q` or `/quit` in the main or side chat and press Enter. This closes the current Moon window. If there are running tasks, queued messages or drafts, Moon asks first. Press `Esc` to go back. Neovim prompts separately for unsaved files.
+
+### Choose a theme or font
+
+Type `/theme` or `/font`, select with the arrow keys, then press Enter to apply or Esc to cancel. GitHub Dark is the default. The original purple palette is still available as `/theme moon`.
+
+| Look | Commands |
+| --- | --- |
+| Near-black, charcoal or midnight blue | `/theme github-dark`, `/theme one-dark`, `/theme tokyo-night` |
+| Soft purple, warm gray, classic Moon or light | `/theme catppuccin-mocha`, `/theme gruvbox-dark`, `/theme moon`, `/theme github-light` |
+| Pixel Chinese and English | `/font pixel` |
+| Pixel Chinese with Menlo for English | `/font mixed` |
+| System fonts or your usual Kitty font | `/font menlo`, `/font monaco`, `/font default` |
+
+Dedicated Kitty windows reload Moon’s settings automatically. With `moon --here`, colors apply inside Neovim and the font is saved for the next dedicated window. Moon stores these preferences in its own `appearance.conf`, normally under `~/.local/state/moon-desk/`. The installer adds [Fusion Pixel 12px Simplified Chinese](assets/fusion-pixel/SOURCE.md) to your user fonts and leaves your regular Kitty configuration alone. Characters outside the pixel font’s coverage use system fallback.
 
 ### Keep going in long chats
 

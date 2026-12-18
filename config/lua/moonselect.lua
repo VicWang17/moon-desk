@@ -98,9 +98,6 @@ end
 
 function M.setup(opts)
   options=opts
-  a.nvim_set_hl(0,'MoonAskMain',{fg='#211f2e',bg='#f8c57e',bold=true})
-  a.nvim_set_hl(0,'MoonAskSide',{fg='#211f2e',bg='#9ccfd8',bold=true})
-  a.nvim_set_hl(0,'MoonAskClose',{fg='#e9e3f2',bg='#534969',bold=true})
   local group=a.nvim_create_augroup('MoonSelectionEvents',{clear=true})
   a.nvim_create_autocmd({'ModeChanged','WinLeave','VimResized','WinScrolled'},{group=group,callback=close})
   a.nvim_create_autocmd('CursorMoved',{group=group,callback=function()

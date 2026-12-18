@@ -323,6 +323,7 @@ local commands={
   {'gemini','接力给 Gemini，先预览'},{'codex','接力给 Codex，先预览'},
   {'side','打开侧聊或直接提问','⌘ K'},{'review','Codex 审查 · 加 gemini 开只读侧栏'},
   {'context','上下文占用、缓存与自动压缩'},{'usage','剩余额度、重置时间','F8'},
+  {'theme','切换配色主题'},{'font','选择字体 · 中英文像素字'},
   {'permissions','切换并记住项目权限','F10'},{'queue','管理排队消息或追加一句话'},
   {'steer','给正在运行的 Codex 补充要求'},{'plan','Codex 计划模式 · on / off'},
   {'goal','管理 Codex 目标'},{'fork','从某一轮分叉 Codex 会话'},
@@ -337,8 +338,9 @@ local commands={
   {'archive','归档当前会话'},{'archived','恢复或删除已归档的会话'},
   {'delete','删除当前会话的 Moon 本地记录'},{'worktree','新建独立 Git 工作树'},
   {'approve','处理待确认操作'},{'stop','停止当前任务','⌃ C'},{'hide','收起右侧面板'},
-  {'help','快捷键与操作提示','F1'}
+  {'help','快捷键与操作提示','F1'},{'quit','退出 Moon Desk · 也可用 /q'}
 }
+local aliases={q='quit',permission='permissions'}
 function D.help()
   local c=current()
   local items={}
@@ -359,6 +361,8 @@ function D.help()
     {'项目权限 / 处理审批','F10 / F9'},{'选择模型 / 账户额度','F5 / F8'},{'会话菜单','右键会话'},
     {'归档 / 删除本地会话','/archive /delete'},
     {'保存文件 / 停止任务','⌘ S / ⌃ C'},{'正在运行的任务需要保留窗口','后台可切换会话'},
+    {'退出 Moon Desk','/q 或 /quit'},
+    {'主题和字体','/theme 或 /font'},
   }) do table.insert(items,{label=p[1],note=p[2]}) end
   local done=function() D.focus(c) end
   P.open({title='Moon  /  帮助',items=items,width=62,select=done,cancel=done,footer='↵ 或 Esc 关闭'})
@@ -429,8 +433,56 @@ local function attach_file(c,name)
   local path=fn.fnamemodify(a.nvim_buf_get_name(b),':.')
   D.put(c,'文件 '..path..'\n~~~'..vim.bo[b].filetype..'\n'..text..'\n~~~\n'..question)
 end
+-- Neovim checks unsaved files and running terminals. Also guard work that
+-- exists only in Moon, including hidden chats and drafts in the other pane.
+local function quitRisks()
+  local tasks,queued,drafts=0,0,0
+  for _,s in ipairs(H.all) do
+    if H.busy(s) or H.pending(s) or s.reviewing or s.main.building or s.side.loading
+      or s.main.compacting or s.side.compacting or s.previous then tasks=tasks+1 end
+    queued=queued+queue.count(s)
+    for _,c in ipairs({s.main,s.side}) do
+      if E.label(c) or (valid(c.input) and buftext(c.input):find('%S')) then drafts=drafts+1 end
+    end
+    if (s.diff_notes and #s.diff_notes>0) or (s.review and next(s.review.selected)) then drafts=drafts+1 end
+  end
+  local warnings={}
+  if tasks>0 then warnings[#warnings+1]=tasks..' 个会话有未完成任务' end
+  if queued>0 then warnings[#warnings+1]=queued..' 条消息排队中' end
+  if drafts>0 then warnings[#warnings+1]=drafts..' 处草稿或批注' end
+  return table.concat(warnings,' · ')
+end
+local function quit(c)
+  local function focus() if H.current(c) then D.focus(c) end end
+  local function leave()
+    -- On Cancel, :confirm qall can put a hidden modified file in the
+    -- composer window. Keep it loaded and restore the original panes.
+    local panes={}
+    for _,win in ipairs(a.nvim_tabpage_list_wins(0)) do
+      if a.nvim_win_get_config(win).relative=='' then panes[win]=a.nvim_win_get_buf(win) end
+    end
+    local ok,err=pcall(vim.cmd,'confirm qall')
+    for win,b in pairs(panes) do
+      if a.nvim_win_is_valid(win) and valid(b) and a.nvim_win_get_buf(win)~=b then a.nvim_win_set_buf(win,b) end
+    end
+    if not ok then vim.notify(tostring(err),vim.log.levels.WARN) end
+    focus()
+  end
+  local risks=quitRisks()
+  if risks=='' then return leave() end
+  P.open({title='退出 Moon Desk？',width=76,footer=risks,
+    items={{label='取消，返回对话',note='Esc'},
+      {label='仍然退出，停止任务并丢弃未发送内容',group='MoonWarn',confirm=true}},
+    cancel=focus,select=function(choice)
+      if not choice.confirm or not H.current(c) then return focus() end
+      if quitRisks()~=risks then return quit(c) end
+      leave()
+    end})
+end
 function D.command(c,cmd,args)
   local s=c.session
+  if cmd=='quit' then return quit(c) end
+  if cmd=='theme' or cmd=='font' then return require('moonstyle').command(H,c,cmd,args) end
   if cmd=='context' then return context.open(H,c) end
   if cmd=='gemini' or cmd=='codex' then return require('moonrelay').request(H,c,cmd,args) end
   if cmd=='queue' then
@@ -487,8 +539,9 @@ function D.matches(c,prefix)
       and not (name=='gemini' and engine=='agy' or name=='codex' and engine=='codex')
     if available and vim.startswith(name,prefix) then
       if name=='new' and c.is_side then desc='从最新进度重新侧聊' end
-      table.insert(items,name==prefix and 1 or #items+1,
-        {label='/'..name..'    '..desc,desc=desc,note=it[3],cmd=name})
+      local alias=aliases[prefix]==name
+      table.insert(items,(name==prefix or alias) and 1 or #items+1,
+        {label='/'..name..'    '..desc,desc=desc,note=it[3],cmd=name,alias=alias})
     end
   end
   return items
@@ -515,11 +568,17 @@ function D.submit(c)
   end
   if q=='/' then D.put(c,'/');return D.completion(c) end
   local cmd,args=q:match('^/([%w_]+)%s*(.*)$')
+  if (cmd=='quit' or cmd=='q') and (q=='/'..cmd or q:find('^/'..cmd..'[%s!]')) then
+    if args~='' then return vim.notify('请单独输入 /q 或 /quit。已保留草稿。') end
+    clear()
+    return D.command(c,'quit','')
+  end
   if cmd=='delete' and q:find('^/delete%s') then
     return vim.notify('请单独输入 /delete 删除当前会话。已保留草稿。')
   end
   if cmd and (q=='/'..cmd or q:find('^/'..cmd..'%s')) then
     local s=c.session
+    if cmd=='theme' or cmd=='font' then return D.command(c,cmd,args) end
     if cmd=='queue' or cmd=='steer' then
       if cmd=='queue' and args=='' then clear() end
       return D.command(c,cmd,args)

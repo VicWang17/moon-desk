@@ -25,6 +25,7 @@ config="$HOME/.config/moon-desk"
 moon="$HOME/.local/bin/moon"
 demo="$HOME/.local/share/moon-desk/Moonbar"
 font="$HOME/Library/Fonts/MoonDeskPixels.ttf"
+pixel=fusion-pixel-12px-monospaced-zh_hans.otf
 app="$HOME/Applications/Moon Desk.app"
 
 if exists "$config" && [[ -L "$config" || ! -f "$config/.moon-desk-install" ]]; then
@@ -85,6 +86,11 @@ if ! exists "$demo"; then
   mv -n "$stage/Moonbar" "$demo"
 fi
 if ! exists "$font"; then cp -n assets/MoonDeskPixels.ttf "$font"; fi
+if ! exists "$HOME/Library/Fonts/$pixel"; then
+  cp -n "assets/fusion-pixel/$pixel" "$HOME/Library/Fonts/$pixel"
+fi
+mkdir -p "$new/licenses"
+cp -R assets/fusion-pixel/{OFL.txt,LICENSES,SOURCE.md} "$new/licenses/"
 
 # Keep the previous tree intact on upgrade, including any local edits.
 backup=''
